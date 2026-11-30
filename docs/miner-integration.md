@@ -89,6 +89,12 @@ implementation returns the same bytes for the same batch, and `vectors/sky-searc
 entries to expect. The references are the Rust crate `neb-sky` and `science/sky-search/sky_ref.py`. The `neb-sky`
 program runs the job next to any miner.
 
+In version 2 of the job (sections 14 to 19 of the specification), the batch lists light curve files of the public
+MAST archive and the miner downloads and prepares them itself. The preparation is defined to the bit as well:
+`vectors/sky-search-archive.txt` holds files and the records to expect, and `science/sky-search/archive.py` is the
+Python reference. A miner that only implements version 1 keeps getting batches of version 1. In version 3 (sections 20 to 24) the batch is a strip of rows of the full-frame
+images of one CCD, and the miner measures each star in every image to make the light curves itself. `science/sky-search/images.py` and `vectors/sky-search-images.txt` are its reference and vectors.
+
 ## Links
 
 - Code: https://github.com/SilasEigen/neb

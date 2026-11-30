@@ -26,7 +26,10 @@ pub const NO_DATA: i8 = -128;
 /// Bytes of one entry in a result file.
 pub const ENTRY_BYTES: usize = 16;
 
+pub mod archive;
 pub mod client;
+pub mod fits;
+pub mod images;
 
 const VERSION: u16 = 1;
 

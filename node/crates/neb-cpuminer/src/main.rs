@@ -16,7 +16,9 @@
 //!
 //! `--sky URL` also runs the sky search (spec/sky-search.md) with batches of the server at `URL`
 //! (`http://host:port`), on one more thread or on `--sky-threads N`; `--sky-address ADDRESS` gives the server a NEB
-//! address. It is off unless asked for, and mining goes on when the server is away.
+//! address. It reads the data it needs from NASA's public archive; `--sky-light` leaves out the batches made
+//! from full-frame images, hundreds of megabytes each. It is off unless asked for, and mining goes on when the server
+//! is away.
 //! Exit code: 0 after `q`, 1 when the node closes the connection or cannot be
 //! reached, 2 on a usage error.
 
@@ -32,7 +34,7 @@ fn usage() -> i32 {
     eprintln!(
         "usage: neb-miner-cpu --node HOST:PORT (--dataset FILE | --synthetic) [--threads N] [--engine ref|table|avx512|avx512-sparse|avx512-dense] [--plain]"
     );
-    eprintln!("       [--sky http://HOST:PORT [--sky-threads N] [--sky-address ADDRESS]]");
+    eprintln!("       [--sky http://HOST:PORT [--sky-threads N] [--sky-address ADDRESS] [--sky-light]]");
     eprintln!("       neb-miner-cpu (--dataset FILE | --synthetic) --engine NAME --selftest");
     2
 }
@@ -64,6 +66,10 @@ fn run(args: &[String]) -> i32 {
                     return usage();
                 }
             },
+            (flag, _) if sky.take_flag(flag) => {
+                i += 1;
+                continue;
+            }
             (flag, Some(v)) if flag.starts_with("--sky") => {
                 if !sky.take(flag, v) {
                     return usage();

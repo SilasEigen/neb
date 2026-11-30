@@ -57,9 +57,9 @@ python sky_client.py --url http://SERVER:8787
 `neb-sky` runs next to any miner and does not mine. It uses a quarter of the processor threads unless `--sky-threads`
 sets another number. When the server has no batch, it asks again every minute.
 
-`neb-sky` asks for a batch of version 2 first and reads the files from the archive itself, at about 150 KB each.
-With `--sky-images` it asks for a batch of version 3 before that: a strip of one CCD over a whole sector, 0.5 to 1.5
-GB to download. `watch --ahead-images N` cuts strips of the newest sectors of full-frame images, and
+`neb-sky` reads what it needs from the archive itself. It asks for a batch of version 3 first (a strip of one CCD
+over a whole sector, 0.5 to 1.5 GB to download), then version 2 (light curve files of about 150 KB each), then
+version 1. `--sky-light` leaves out version 3 for a small connection. `watch --ahead-images N` cuts strips of the newest sectors of full-frame images, and
 `--audit-every H` makes the server read one agreed strip again every H hours (24 by default) to check the
 photometry of the miners. `python batch_server.py ingest sky.db --strip SECTOR CAMERA CCD FIRST_ROW --limit N` cuts
 one strip for a test.
@@ -119,7 +119,7 @@ of the light curve traffic. The pixel test stays on the server.
   agreed all three with no refusal.
 - Version 3: the two references return the same records on the strip of `vectors/sky-search-images.txt`. A test
   server cut one strip of sector 40, camera 2, CCD 4, rows 0 to 14, with 150 stars from the catalog and 10 of them
-  flipped. `neb-sky --sky-images` and `sky_client.py --images` each read the 3,927 images of that CCD from the
+  flipped. `neb-sky` and `sky_client.py` each read the 3,927 images of that CCD from the
   archive, about 590 MB, and returned the same result file. The batch was agreed with no refusal. The eclipsing
   binary TIC 122061758, in that strip, came out detected at 2.7387 days with a MES of 43.3; the search of
   `science/tess-faint` found 2.7452 days on its TESS-Gaia light curve.

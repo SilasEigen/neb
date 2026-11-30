@@ -1,12 +1,12 @@
-//! `neb-sky --sky http://HOST:PORT [--sky-threads N] [--sky-address ADDRESS] [--sky-device TEXT] [--sky-images] [--once]`
+//! `neb-sky --sky http://HOST:PORT [--sky-threads N] [--sky-address ADDRESS] [--sky-device TEXT] [--sky-light] [--once]`
 //!
 //! The sky search alone (spec/sky-search.md): it asks the batch server for a batch, searches it and posts the result,
 //! next to any miner. It does not mine. `--sky-threads` is the number of search threads (a quarter of the processor
 //! threads, at least one, when absent: the search should not take the machine from the miner). `--sky-address` gives
-//! the server a NEB address, `--sky-device` names the cards or the processor. `--sky-images` also takes batches of
-//! version 3, where the miner makes the light curves from the full-frame images of TESS: each one downloads hundreds of
-//! megabytes. With `--once` it stops when the server has no batch left; without it, it asks again every minute, and
-//! it keeps going while the server is away.
+//! the server a NEB address, `--sky-device` names the cards or the processor. It reads the data it needs from
+//! NASA's public archive itself; a batch made from the full-frame images of TESS downloads hundreds of megabytes, and
+//! `--sky-light` leaves those out for a small connection. With `--once` it stops when the server has no batch left;
+//! without it, it asks again every minute, and it keeps going while the server is away.
 //! Exit code: 0 after `--once` has emptied the server, 1 when a request failed in that mode, 2 on a usage error.
 
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use neb_sky::client::{Options, Stats, round, spawn, status};
 
 fn usage() -> i32 {
     eprintln!(
-        "usage: neb-sky --sky http://HOST:PORT [--sky-threads N] [--sky-address ADDRESS] [--sky-device TEXT] [--sky-images] [--once]"
+        "usage: neb-sky --sky http://HOST:PORT [--sky-threads N] [--sky-address ADDRESS] [--sky-device TEXT] [--sky-light] [--once]"
     );
     2
 }
@@ -38,8 +38,7 @@ fn run(args: &[String]) -> i32 {
                 i += 1;
                 continue;
             }
-            ("--sky-images", _) => {
-                options.take_images();
+            (flag, _) if options.take_flag(flag) => {
                 i += 1;
                 continue;
             }

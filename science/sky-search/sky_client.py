@@ -2,7 +2,7 @@
 result (spec/sky-search.md). It asks for a batch of version 2 first (it then reads the files from the archive), and
 for a batch of version 1 when the server has none.
 
-    python sky_client.py [--url http://127.0.0.1:8787] [--address NEB_ADDRESS] [--engine COMMAND] [--images] [--once]
+    python sky_client.py [--url http://127.0.0.1:8787] [--address NEB_ADDRESS] [--engine COMMAND] [--light] [--once]
 
 Without `--engine` the Python reference runs the search. With it, for a batch of version 1, COMMAND is run with two more arguments, the
 batch file and the result file to write: any implementation of the job can be tried against a server this way.
@@ -30,12 +30,12 @@ def main():
     p.add_argument("--device", default="")
     p.add_argument("--engine", default="")
     p.add_argument("--once", action="store_true", help="stop when the server has no batch left")
-    p.add_argument("--images", action="store_true", help="take batches of version 3 too: strips of full-frame images, hundreds of MB each")
+    p.add_argument("--light", action="store_true", help="leave out batches of version 3: strips of full-frame images, hundreds of MB each")
     a = p.parse_args()
     query = urllib.parse.urlencode({"software": a.software, "device": a.device, "address": a.address})
     while True:
         version, raw = 2, b""
-        for v in ((3, 2) if a.images else (2,)):  # version 3 with --images, then 2: this miner reads the archive itself
+        for v in ((2,) if a.light else (3, 2)):  # version 3 unless --light, then 2: this miner reads the archive itself
             try:
                 with urllib.request.urlopen("%s/sky/v%d/batch?%s" % (a.url, v, query), timeout=60) as r:
                     version, raw = v, (r.read() if r.status == 200 else b"")

@@ -29,7 +29,8 @@ pub struct Config {
     pub address: String,
     /// Threads that run the search.
     pub threads: usize,
-    /// Take batches of version 3: strips of full-frame images, hundreds of megabytes to download each.
+    /// Take batches of version 3: strips of full-frame images, hundreds of megabytes to download each. On unless
+    /// `--sky-light` is given.
     pub images: bool,
 }
 
@@ -350,13 +351,15 @@ pub struct Options {
     threads: usize,
     address: String,
     device: Option<String>,
-    images: bool,
+    light: bool,
 }
 
 impl Options {
-    /// Takes batches of version 3 too (`--sky-images`): strips of full-frame images, hundreds of megabytes each.
-    pub fn take_images(&mut self) {
-        self.images = true;
+    /// Takes one option without a value: `true` for `--sky-light`, which leaves out the batches of version 3 (strips
+    /// of full-frame images, hundreds of megabytes each) for a small connection.
+    pub fn take_flag(&mut self, flag: &str) -> bool {
+        self.light |= flag == "--sky-light";
+        flag == "--sky-light"
     }
 
     /// Takes one option and its value: `true` when it is a valid option of the sky search.
@@ -388,7 +391,7 @@ impl Options {
             device: self.device.unwrap_or_else(|| device.to_string()),
             address: self.address,
             threads: if self.threads > 0 { self.threads } else { threads.max(1) },
-            images: self.images,
+            images: !self.light,
         }))
     }
 
@@ -427,8 +430,10 @@ mod tests {
         let c = o.clone().config("neb-sky 1", "x86_64", 3).unwrap().unwrap();
         assert_eq!((c.threads, c.device.as_str(), c.address.as_str()), (3, "x86_64", "neb1abc"));
         assert!(o.take("--sky-threads", "5") && o.take("--sky-device", "card 1"));
-        let c = o.config("neb-sky 1", "x86_64", 3).unwrap().unwrap();
-        assert_eq!((c.threads, c.device.as_str()), (5, "card 1"));
+        let c = o.clone().config("neb-sky 1", "x86_64", 3).unwrap().unwrap();
+        assert_eq!((c.threads, c.device.as_str(), c.images), (5, "card 1", true));
+        assert!(!o.take_flag("--sky-images") && o.take_flag("--sky-light"));
+        assert!(!o.config("neb-sky 1", "x86_64", 3).unwrap().unwrap().images, "--sky-light leaves the images out");
         let mut bad = Options::default();
         assert!(bad.take("--sky", "https://sky.example"));
         assert!(bad.config("s", "d", 1).is_err());
@@ -505,7 +510,7 @@ mod tests {
             }
             posted
         });
-        let config = Config { url, device: "card 1".into(), threads: 2, ..Config::default() };
+        let config = Config { url, device: "card 1".into(), threads: 2, images: false, ..Config::default() };
         let stats = Stats::default();
         assert!(round(&config, &stats).unwrap());
         assert_eq!(server.join().unwrap(), crate::run(&batch).unwrap());

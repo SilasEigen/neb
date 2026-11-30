@@ -204,7 +204,7 @@ a pool.
 - `neb-sky`, the program of that crate, runs the search next to any miner and does not mine.
   `neb-sky --sky http://HOST:PORT` takes batches until it is stopped. `--sky-threads N` sets the search threads,
   `--sky-address ADDRESS` gives the server a NEB address, `--sky-device TEXT` names the cards or the processor, and
-  `--once` stops when the server has no batch left.
+  `--once` stops when the server has no batch left. `--sky-light` leaves out the batches made from full-frame images.
 - `neb-miner-cpu` and `neb-miner-gpu` take the same `--sky` options and run the search inside the miner. The search
   stays off until you pass `--sky`. In both miners it runs on processor threads in this version.
 - `science/sky-search/batch_server.py`, `sift.py` and `sky_client.py`: the server, what it does with the entries,
@@ -358,8 +358,8 @@ The TESS-Gaia light curves of version 2 cover sectors 1 to 55. The full-frame im
 bucket, cover later sectors too. In version 3 a batch is a strip of rows of one camera CCD over a whole sector,
 with the pixels of the faint stars in it. The miner reads only those rows of each image, measures each star in a
 small aperture (section 23), and makes the slots and the entries as in version 2. A strip of 15 rows is about
-150 KB per image, so a batch downloads 0.5 to 1.5 GB depending on the sector. A miner takes these batches only when
-its operator asks for them.
+150 KB per image, so a batch downloads 0.5 to 1.5 GB depending on the sector. A miner can leave these batches out
+for a small connection.
 
 ## 21. The batch file of version 3
 
@@ -426,8 +426,8 @@ finite flux above 0. The status is 0, 2 or 3.
 
 The result file is that of section 18 with the version 3, one record per star in the order of the batch. TIC, RA,
 Dec and magnitude are zero: the server knows the stars. `GET /sky/v3/batch` answers 200 and a batch of version 3,
-or 204, and `POST /sky/v3/result` takes the result. A miner asks for version 3 first when it takes these batches,
-then for version 2, then for version 1.
+or 204, and `POST /sky/v3/result` takes the result. A miner asks for version 3 first, unless it leaves these batches
+out, then for version 2, then for version 1.
 
 The server cuts a batch without reading a pixel. It lists the images of the CCD, reads the coordinates of the
 middle image, takes the stars of TESS magnitude 13.5 to 16 from the TESS Input Catalog, and places each on the
@@ -441,7 +441,8 @@ the server's are dropped.
 
 - `science/sky-search/images.py` is the Python reference of sections 20 to 24; `python images.py --check` runs its
   self-check without network.
-- `node/crates/neb-sky` has the same in Rust (`images`). `neb-sky --sky-images` takes batches of version 3.
+- `node/crates/neb-sky` has the same in Rust (`images`). `neb-sky` and both miners take batches of version 3 unless
+  `--sky-light` is given.
 - `vectors/sky-search-images.txt` holds a strip over 2,100 small images that both references build from integers:
   three stars, two of them dimming every 389 and every 233 images, the first one again with its flux flipped, one
   image flagged and one pixel without a value. It gives the record of each star and the hash of the result file.

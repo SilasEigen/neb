@@ -114,10 +114,11 @@ TRIES = 3  # times the cutout of a signal is asked for before the signal is give
 def detect_new(con, after=None):
     """the detection tests on every light curve of the agreed batches that were not sifted yet; `after()` is called each
     time a batch is done, so a long line of batches does not stop the caller from doing its other work. No network."""
-    for batch, raw, answer in con.execute("select hash, raw, answer from batch where state = 'agreed' and sifted = 0").fetchall():
-        body = con.execute("select raw from result where batch = ? and hash = ? limit 1", (batch, answer)).fetchone()[0]
+    # a batch of version 2 is read in the form of version 1 that batch_server.flatten wrote when it was agreed
+    for batch, raw, answer, flat in con.execute("select hash, coalesce(flat, raw), answer, flat_result from batch where state = 'agreed' and sifted = 0").fetchall():
+        body = flat or con.execute("select raw from result where batch = ? and hash = ? limit 1", (batch, answer)).fetchone()[0]
         curves, rows = S.read_batch(raw), S.read_result(body)[1]
-        stars = con.execute("select idx, gaia, flipped, sector, start, scale from curve where batch = ?", (batch,)).fetchall()
+        stars = con.execute("select idx, gaia, flipped, sector, start, scale from curve where batch = ? and coalesce(status, 0) = 0", (batch,)).fetchall()
         found = []  # computed first, written in one short transaction: the server must not wait on this to take a result
         for idx, gaia, flipped, sector, start, scale in stars:
             d = detect(curves[idx], rows[idx], scale) or {"period": 0, "t0": 0, "dur_h": 0, "n": 0, "depth_ppm": 0, "mes": 0, "detected": 0}
@@ -155,7 +156,7 @@ def pixels(con, every=60.0, limit=None):
             con.execute("update signal set detail = ? where batch = ? and idx = ?", (json.dumps({"tries": tries}), batch, idx))
             con.commit()
             continue
-        x = S.read_batch(con.execute("select raw from batch where hash = ?", (batch,)).fetchone()[0])[idx]
+        x = S.read_batch(con.execute("select coalesce(flat, raw) from batch where hash = ?", (batch,)).fetchone()[0])[idx]
         detail = {k: out[k] for k in ("snr_peak", "offset_arcsec", "source", "source_sep") if k in out}
         # a slot cannot go below -127: on a deep dip the depth read from the slots is a lower bound
         detail["clamped"] = bool((np.asarray(x) == -127).any())
@@ -184,7 +185,7 @@ def activity(con, now=None, days=14):
     now = time.time() if now is None else float(now)
     start = now - now % DAY - (days - 1) * DAY
     rows = con.execute("select at, miner from result where miner != 'server' and at >= ?", (start,)).fetchall()
-    agreed = con.execute("""select max(r.at), (select count(*) from curve c where c.batch = r.batch and c.flipped = 0)
+    agreed = con.execute("""select max(r.at), (select count(*) from curve c where c.batch = r.batch and c.flipped = 0 and coalesce(c.status, 0) = 0)
                             from result r join batch b on b.hash = r.batch where r.miner != 'server' and b.state = 'agreed' and b.sifted = 1
                             group by r.batch having max(r.at) >= ?""", (start,)).fetchall()
     out = [{"day": time.strftime("%Y-%m-%d", time.gmtime(start + i * DAY)), "stars": 0, "who": set()} for i in range(days)]
@@ -210,7 +211,7 @@ def feed(con, now=None):
     verdicts = dict(con.execute("select verdict, count(*) from signal where verdict != '' group by verdict").fetchall())
     decided = ("on target", "blend", "off target")
     summary = {"sectors": [s for s, in con.execute("select distinct sector from curve order by sector")],
-               "read": one("select count(*) from curve where flipped = 0"), "searched": one("select count(*) from signal where flipped = 0"),
+               "read": one("select count(*) from curve where flipped = 0 and coalesce(status, 0) = 0"), "searched": one("select count(*) from signal where flipped = 0"),
                "detected": one("select count(*) from signal where flipped = 0 and detected = 1"),
                "oneDay": one("select count(*) from signal where flipped = 0 and detected = 1 and not " + away),
                "tested": sum(verdicts.values()), "waiting": one("select count(*) from signal where " + PENDING),

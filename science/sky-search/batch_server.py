@@ -2,7 +2,8 @@
 
     python batch_server.py serve DB [--port 8787] [--host 127.0.0.1] [--cert PEM --key PEM] [--behind-proxy]
     python batch_server.py watch DB [--pace 2] [--pixel-every 60] [--page 25] [--ahead 50] [--size 64] [--every 6] [--feed FILE]
-    python batch_server.py ingest DB --fields 4 [--per 50] [--size 64] [--pace 2]
+    python batch_server.py ingest DB --fields 4 [--per 50] [--size 64] [--pace 2] [--list]
+    python batch_server.py ingest DB --strip SECTOR CAMERA CCD FIRST_ROW [--limit N]
     python batch_server.py settle DB
     python batch_server.py sift DB
     python batch_server.py status DB
@@ -43,14 +44,17 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tess-faint"))
+import archive as A  # noqa: E402
+import images as I  # noqa: E402
 import sky_ref as S  # noqa: E402
 
 SCHEMA = """
 create table if not exists batch (hash text primary key, raw blob, made real, state text default 'open', answer text,
-                                  sifted integer default 0);
+                                  sifted integer default 0, version integer default 1, flat blob, flat_result blob,
+                                  audited integer default 0);
 create table if not exists curve (batch text, idx integer, gaia text, tic text, ra real, dec real, tmag real,
-                                  start real, flipped integer, known blob, sector integer, scale real,
-                                  primary key (batch, idx));
+                                  start real, flipped integer, known blob, sector integer, scale real, key text,
+                                  status integer, primary key (batch, idx));
 create table if not exists result (batch text, miner text, hash text, raw blob, at real, software text,
                                    device text, address text, primary key (batch, miner));
 create table if not exists refused (miner text, batch text, why text, at real);
@@ -62,6 +66,11 @@ create index if not exists curve_gaia on curve (gaia, sector);
 create index if not exists refused_miner on refused (miner, at);
 create index if not exists result_at on result (at);
 """
+# columns of version 2 (in SCHEMA above), added to a database made before it: the version of a batch, the slots and entries of an
+# agreed batch of version 2 written as version 1 (what sift.py reads), and for each light curve its key and status
+COLUMNS = (("batch", "version", "integer default 1"), ("batch", "flat", "blob"), ("batch", "flat_result", "blob"), ("batch", "audited", "integer default 0"),
+           ("curve", "key", "text"), ("curve", "status", "integer"))
+SEARCHED = "coalesce(c.status, 0) = 0"  # a light curve that was read and searched (status of version 2, null in version 1)
 ARCHIVE = "mast/hlsp/tglc/"
 KNOWN = 3  # light curves of a batch whose entries the server computes before the batch leaves
 SPOT = 8  # entries of each result checked one by one with the plain score
@@ -69,7 +78,7 @@ TEXT = 64  # longest value of a text field
 MOST_RESULTS = 4  # results kept for one batch
 MOST_REFUSALS = 5  # refusals in a day before a miner is turned away
 PER_MINUTE = 30  # requests of one network address
-MOST_BYTES = 44 + 4096 * S.KEEP * 16  # longest result file read
+MOST_BYTES = 44 + I.MOST_STARS * (A.HEAD.size + 1024 + S.KEEP * 16)  # longest result file read, of any version
 
 
 def db(path, create=False):
@@ -77,6 +86,9 @@ def db(path, create=False):
     if create:
         con.executescript(SCHEMA)
         con.execute("pragma journal_mode=wal")
+        for table, column, kind in COLUMNS:
+            if column not in [r[1] for r in con.execute("pragma table_info(%s)" % table)]:
+                con.execute("alter table %s add column %s %s" % (table, column, kind))
     return con
 
 
@@ -100,11 +112,118 @@ def cut(con, rows, rng):
     for idx, i in enumerate(order):
         r, x, start, flipped, sector, scale = rows[i]
         answer = b"".join(S.struct.pack("<QIHBB", *(int(v) for v in e), 0) for e in S.search(x)) if idx in known else None
-        con.execute("insert into curve values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        con.execute("insert into curve (batch, idx, gaia, tic, ra, dec, tmag, start, flipped, known, sector, scale) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (h, idx, r["gaia"], str(r["tic"]), r["ra"], r["dec"], r["tmag"], start, flipped, answer, sector, scale))
     con.commit()
     print("batch %s: %d light curves, %d bytes" % (h[:12], len(rows), len(raw)), flush=True)
     rows.clear()
+
+
+def cut_list(con, keys, rng, get=None):
+    """one batch of version 2 from archive keys: a tenth go in twice, the second time flipped. The server reads the
+    files of KNOWN items itself and keeps their records: a result that differs on one of them is refused."""
+    get = get or A.fetch
+    items = [(k, False) for k in keys] + [(k, True) for k in keys if rng.random() < 0.1]
+    items = [items[i] for i in rng.permutation(len(items))]
+    raw = A.write_list(items)
+    h = S.blake3(raw).hex()
+    known = {}
+    for idx in rng.choice(len(items), min(KNOWN, len(items)), replace=False).tolist():
+        try:
+            known[idx] = A.record(get(items[idx][0]), items[idx][1])
+        except Exception as e:  # the archive may be away: this item is then not one the server knows
+            print("known item skipped: %s" % str(e)[:60], flush=True)
+    con.execute("insert into batch (hash, raw, made, version) values (?, ?, ?, 2)", (h, raw, time.time()))
+    for idx, (key, flipped) in enumerate(items):
+        con.execute("insert into curve (batch, idx, gaia, flipped, known, sector, key, status) values (?, ?, ?, ?, ?, ?, ?, -1)",
+                    (h, idx, re.search(r"gaiaid-(\d+)", key).group(1), int(flipped), known.get(idx), int(re.search(r"/s(\d{4})/", key).group(1)), key))
+    con.commit()
+    print("batch %s: %d keys, version 2" % (h[:12], len(items)), flush=True)
+    return h
+
+
+def flatten(con, batch, body, version=2):
+    """an agreed batch of version 2 or 3 written as version 1 for sift.py, and what the records say of each light curve
+    (version 3 records carry no TIC or position: the server took them from the catalog when it cut the batch)"""
+    _, recs = A.read_result(body) if version == 2 else I.read_result(body)
+    flat = S.write_batch([r["slots"] for r in recs])
+    entries = b"".join(r["bytes"][-S.KEEP * 16:] for r in recs)
+    con.execute("update batch set flat = ?, flat_result = ? where hash = ?",
+                (flat, S.struct.pack("<4sHH32sI", S.RESULT_MAGIC, S.VERSION, 0, S.blake3(flat), len(recs)) + entries, batch))
+    if version == 3:
+        con.executemany("update curve set start = ?, scale = ?, status = ? where batch = ? and idx = ?",
+                        [(r["start"], r["scale"], r["status"], batch, i) for i, r in enumerate(recs)])
+        return
+    con.executemany("update curve set tic = ?, ra = ?, dec = ?, tmag = ?, start = ?, scale = ?, status = ? where batch = ? and idx = ?",
+                    [(str(r["tic"]), r["ra"], r["dec"], r["tmag"], r["start"], r["scale"], r["status"], batch, i) for i, r in enumerate(recs)])
+
+
+def cut_strip(con, sector, camera, chip, first, keys, found, rng):
+    """one batch of version 3: the strip of rows from `first` of one camera CCD, and its stars (strips.stars); a
+    tenth of them go in twice, the second time flipped"""
+    import strips as T
+    items = [(s, False) for s in found] + [(s, True) for s in found if rng.random() < 0.1]
+    items = [items[i] for i in rng.permutation(len(items))][:I.MOST_STARS]
+    raw = I.write_strip(sector, camera, chip, keys, first, T.ROWS, [(s[0], s[1], fl) for s, fl in items])
+    h = S.blake3(raw).hex()
+    con.execute("insert into batch (hash, raw, made, version) values (?, ?, ?, 3)", (h, raw, time.time()))
+    for idx, (s, flipped) in enumerate(items):
+        c, r, ticid, gaia, ra, dec, tmag = s
+        con.execute("insert into curve (batch, idx, gaia, tic, ra, dec, tmag, flipped, sector, key, status) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, -1)",
+                    (h, idx, gaia, str(ticid), ra, dec, tmag, int(flipped), sector, "s%04d-%d-%d:%d,%d" % (sector, camera, chip, c, r)))
+    con.commit()
+    print("batch %s: %d stars, sector %d camera %d CCD %d rows %d+, version 3" % (h[:12], len(items), sector, camera, chip, first), flush=True)
+    return h
+
+
+def next_strip(con, rng, archive=None):
+    """cuts the next strip of the newest sector of full-frame images not done yet; False when there is none"""
+    import strips as T
+    archive = archive or I.Archive()
+    state = lambda k: (con.execute("select value from state where key = ?", (k,)).fetchone() or [""])[0]  # noqa: E731
+    sectors = sorted((int(d[-5:-1]) for d in archive.list(I.ROOT, True) if re.search(r"/s\d{4}/$", d)), reverse=True)
+    for sector in sectors:
+        if state("images-done:%d" % sector):
+            continue
+        plan = T.strips_of(sector)
+        at = int(state("images-cursor:%d" % sector) or 0)
+        while at < len(plan):
+            camera, chip, first = plan[at]
+            name = "images-ccd:%d-%d-%d" % (sector, camera, chip)
+            info = json.loads(state(name) or "null")
+            if info is None:
+                keys, header = T.ccd(archive, sector, camera, chip)
+                info = {"count": len(keys), "hash": I.keys_hash(keys).hex() if keys else "", "header": header}
+                con.execute("insert or replace into state values (?, ?)", (name, json.dumps(info)))
+                con.commit()
+                info["keys"] = keys
+            at += 1
+            con.execute("insert or replace into state values (?, ?)", ("images-cursor:%d" % sector, str(at)))
+            con.commit()
+            if not info["count"]:
+                continue
+            found = T.stars(info["header"], first)
+            if found:
+                keys = info.get("keys") or T.ccd(archive, sector, camera, chip)[0]
+                if len(keys) != info["count"] or I.keys_hash(keys).hex() != info["hash"]:
+                    con.execute("delete from state where key = ?", (name,))  # the archive changed: read the CCD again
+                    con.commit()
+                    return True
+                cut_strip(con, sector, camera, chip, first, keys, found, rng)
+                return True
+        con.execute("insert or replace into state values (?, '1')", ("images-done:%d" % sector,))
+        con.commit()
+    return False
+
+
+def fresh(con, keys):
+    """the keys whose star and sector are in no batch yet"""
+    out = []
+    for k in keys:
+        gaia, sector = re.search(r"gaiaid-(\d+)", k).group(1), int(re.search(r"/s(\d{4})/", k).group(1))
+        if not con.execute("select 1 from curve where gaia = ? and sector = ?", (gaia, sector)).fetchone():
+            out.append(k)
+    return out
 
 
 def take(con, keys, rows, a, rng, progress=None):
@@ -136,7 +255,22 @@ def take(con, keys, rows, a, rng, progress=None):
 def ingest(a):
     import hunt_faint as H
     con, rng, rows = db(a.db, True), np.random.default_rng(a.seed), []
-    take(con, H.fields(a.fields, a.per, rng), rows, a, rng)
+    if a.strip:  # one batch of version 3: SECTOR CAMERA CCD FIRST_ROW, at most --limit stars
+        import strips as T
+        sector, camera, chip, first = a.strip
+        keys, header = T.ccd(I.Archive(), sector, camera, chip)
+        found = T.stars(header, first)[:a.limit]
+        print("%d images, %d stars in the strip" % (len(keys), len(found)), flush=True)
+        cut_strip(con, sector, camera, chip, first, keys, found, rng)
+        return
+    keys = H.fields(a.fields, a.per, rng)
+    if a.list:  # batches of version 2: keys only
+        for i in range(0, len(keys), a.size):
+            new = fresh(con, keys[i:i + a.size])
+            if new:
+                cut_list(con, new, rng)
+        return
+    take(con, keys, rows, a, rng)
     if rows:
         cut(con, rows, rng)
 
@@ -153,7 +287,7 @@ def watch(a):
 
     # `position` is where the reading has got to, `cursor:` in the database where it can start again: the light
     # curves read since the last batch are in memory only, so the cursor moves when a batch is cut
-    todo, position, next_look, last_pixel, last_feed = [], {}, 0.0, 0.0, 0.0
+    todo, position, next_look, last_pixel, last_feed, last_audit, strips_left = [], {}, 0.0, 0.0, 0.0, time.time(), True
 
     def write_feed():  # the file the page of the site reads, replaced in one step, at most once a minute
         nonlocal last_feed
@@ -169,7 +303,19 @@ def watch(a):
         sift.detect_new(con, write_feed)  # miners can agree on batches faster than they are sorted: the page must not wait for the last one
         if time.time() - last_pixel >= a.pixel_every and sift.pixels(con, a.pixel_every, 1):
             last_pixel = time.time()
-        if con.execute("select count(*) from batch where state = 'open'").fetchone()[0] >= a.ahead:
+        if a.ahead_images and strips_left and con.execute("select count(*) from batch where state = 'open' and version = 3").fetchone()[0] < a.ahead_images:
+            try:
+                strips_left = next_strip(con, rng)
+            except (OSError, ValueError) as e:  # the archive or the catalog is away: try again on the next round
+                print("strip skipped: %s" % str(e)[:80], flush=True)
+        if a.audit_every and time.time() - last_audit >= a.audit_every * 3600:
+            try:
+                audit(con)
+            except (OSError, ValueError) as e:
+                print("audit skipped: %s" % str(e)[:80], flush=True)
+            last_audit = time.time()
+        open1, open2 = (con.execute("select count(*) from batch where state = 'open' and coalesce(version, 1) = ?", (v,)).fetchone()[0] for v in (1, 2))
+        if open1 >= a.ahead and open2 >= a.ahead:
             time.sleep(30)
             continue
         if time.time() >= next_look:  # the newest sector first
@@ -180,7 +326,7 @@ def watch(a):
             continue
         sector = todo[0]
         position.setdefault(sector, state("cursor:" + sector))
-        keys = H.listing(sector, after=position[sector], n=a.page)
+        keys = H.listing(sector, after=position[sector], n=a.size if open2 < a.ahead else a.page)
         if not keys:
             if rows:
                 cut(con, rows, rng)
@@ -188,12 +334,66 @@ def watch(a):
             todo.pop(0)
             print("sector %s read to the end" % sector[-6:-1], flush=True)
             continue
-        take(con, keys, rows, a, rng, lambda k, sector=sector: remember("cursor:" + sector, k))
+        if open2 < a.ahead:  # a batch of keys: the server reads no file here but the few it checks
+            new = fresh(con, keys)
+            if new:
+                cut_list(con, new, rng)
+            remember("cursor:" + sector, keys[-1])
+        else:
+            take(con, keys, rows, a, rng, lambda k, sector=sector: remember("cursor:" + sector, k))
         position[sector] = keys[-1]
+
+
+def check_list(con, batch, raw, body):
+    """why a result of version 2 is refused, or '' """
+    try:
+        named, recs = A.read_result(body)
+    except (ValueError, S.struct.error):
+        return "not a result file"
+    if named.hex() != batch or len(recs) != len(A.read_list(raw)):
+        return "not the result of this batch"
+    for idx, known in con.execute("select idx, known from curve where batch = ? and known is not null", (batch,)):
+        if recs[idx]["bytes"] != known:
+            return "wrong entries"
+    if any(r["status"] != A.SEARCHED and any(e[0] for e in r["entries"]) for r in recs):
+        return "entries without a search"
+    searched = [r for r in recs if r["status"] == A.SEARCHED]
+    for _ in range(SPOT if searched else 0):
+        r, k = random.choice(searched), random.randrange(S.KEEP)
+        s, p, start, q = r["entries"][k]
+        if s and (q >= len(S.WIDTHS) or not S.P_MIN <= p <= S.P_MAX or S.slow_score(r["slots"], p, start, q) != s):
+            return "wrong score"
+    return ""
+
+
+def check_strip(con, batch, raw, body):
+    """why a result of version 3 is refused, or '': the server reads no image here, so it checks the form, the entries
+    of a light curve that was not searched, and a few scores on the slots; an audit reads a whole batch now and then"""
+    try:
+        named, recs = I.read_result(body)
+    except (ValueError, S.struct.error):
+        return "not a result file"
+    if named.hex() != batch or len(recs) != len(I.read_strip(raw)[7]):
+        return "not the result of this batch"
+    if any(r["status"] not in (A.SEARCHED, A.TOO_FEW, A.UNUSABLE) or r["tic"] or r["ra"] or r["dec"] or r["tmag"] for r in recs):
+        return "not a record of version 3"
+    if any(r["status"] != A.SEARCHED and any(e[0] for e in r["entries"]) for r in recs):
+        return "entries without a search"
+    searched = [r for r in recs if r["status"] == A.SEARCHED]
+    for _ in range(SPOT if searched else 0):
+        r, k = random.choice(searched), random.randrange(S.KEEP)
+        s, p, start, q = r["entries"][k]
+        if s and (q >= len(S.WIDTHS) or not S.P_MIN <= p <= S.P_MAX or S.slow_score(r["slots"], p, start, q) != s):
+            return "wrong score"
+    return ""
 
 
 def check(con, batch, raw, body):
     """why a result file is refused, or '' """
+    if raw[4:6] == bytes([A.LIST_VERSION, 0]):
+        return check_list(con, batch, raw, body)
+    if raw[4:6] == bytes([I.VERSION, 0]):
+        return check_strip(con, batch, raw, body)
     count = S.struct.unpack_from("<I", raw, 8)[0]
     try:
         named, rows = S.read_result(body)
@@ -219,6 +419,9 @@ def agree(con, batch):
     same = [h for h in set(hashes) if hashes.count(h) >= 2]
     if same:
         con.execute("update batch set state = 'agreed', answer = ? where hash = ?", (same[0], batch))
+        version = con.execute("select version from batch where hash = ?", (batch,)).fetchone()[0]
+        if version in (2, 3):
+            flatten(con, batch, con.execute("select raw from result where batch = ? and hash = ? limit 1", (batch, same[0])).fetchone()[0], version)
     elif len(set(hashes)) >= 2:
         con.execute("update batch set state = 'disputed' where hash = ?", (batch,))
 
@@ -226,24 +429,51 @@ def agree(con, batch):
 def settle(a, con=None):
     """computes the result of each disputed batch and drops the results that differ from it"""
     con = con or db(a.db, True)
-    for batch, raw in con.execute("select hash, raw from batch where state = 'disputed'").fetchall():
-        right = S.run(raw)
+    for batch, raw, version in con.execute("select hash, raw, version from batch where state = 'disputed'").fetchall():
+        right = compute(raw, version)
         name = hashlib.sha256(right).hexdigest()
         wrong = [m for m, h in con.execute("select miner, hash from result where batch = ?", (batch,)) if h != name]
         con.execute("update batch set state = 'agreed', answer = ? where hash = ?", (name, batch))
         con.executemany("insert into refused values (?, ?, 'lost a dispute', ?)", [(m, batch, time.time()) for m in wrong])
         con.execute("delete from result where batch = ? and hash != ?", (batch, name))
         con.execute("insert or ignore into result values (?, 'server', ?, ?, ?, 'batch_server', '', '')", (batch, name, right, time.time()))
+        if version in (2, 3):
+            flatten(con, batch, right, version)
         con.commit()
         print("batch %s settled, %d wrong result(s)" % (batch[:12], len(wrong)), flush=True)
+
+
+def compute(raw, version):
+    """the right result of a batch: version 2 reads every file of the batch, version 3 every strip of its images"""
+    return A.run_list(raw) if version == 2 else I.run_strip(raw) if version == 3 else S.run(raw)
+
+
+def audit(con):
+    """reads one agreed batch of version 3 again from the archive, the oldest not audited: when the miners' answer is
+    not the right one, the batch is reopened as disputed and `settle` drops the wrong results"""
+    row = con.execute("select hash, raw, answer from batch where version = 3 and state = 'agreed' and audited = 0 order by made limit 1").fetchone()
+    if not row:
+        return False
+    batch, raw, answer = row
+    right = compute(raw, 3)
+    con.execute("update batch set audited = 1 where hash = ?", (batch,))
+    if hashlib.sha256(right).hexdigest() != answer:
+        con.execute("update batch set state = 'disputed', sifted = 0 where hash = ?", (batch,))
+        con.execute("delete from signal where batch = ?", (batch,))
+        print("batch %s failed its audit" % batch[:12], flush=True)
+    con.commit()
+    return True
 
 
 def counts(con):
     one = lambda q: con.execute(q).fetchone()[0]  # noqa: E731
     return {"batches": one("select count(*) from batch"), "agreed": one("select count(*) from batch where state = 'agreed'"),
             "disputed": one("select count(*) from batch where state = 'disputed'"),
-            "light_curves": one("select count(*) from curve where flipped = 0"),
-            "searched": one("select count(*) from curve c join batch b on b.hash = c.batch where b.state = 'agreed' and c.flipped = 0"),
+            "light_curves": one("select count(*) from curve c where c.flipped = 0 and " + SEARCHED),
+            "searched": one("select count(*) from curve c join batch b on b.hash = c.batch where b.state = 'agreed' and c.flipped = 0 and " + SEARCHED),
+            "open": {"v1": one("select count(*) from batch where state = 'open' and coalesce(version, 1) = 1"),
+                     "v2": one("select count(*) from batch where state = 'open' and version = 2"),
+                     "v3": one("select count(*) from batch where state = 'open' and version = 3")},
             "results": one("select count(*) from result"), "miners": one("select count(distinct miner) from result where miner != 'server'"),
             "refused": one("select count(*) from refused")}
 
@@ -298,19 +528,20 @@ class Handler(BaseHTTPRequestHandler):
                     import sift
                     Handler.feed = (time.time(), json.dumps(sift.feed(con) | {"server": counts(con)}, separators=(",", ":")).encode())
                 return self.reply(200, Handler.feed[1], "application/json")
-            if route != "/sky/v1/batch":
+            if route not in ("/sky/v1/batch", "/sky/v2/batch", "/sky/v3/batch"):
                 return self.reply(404)
+            version = int(route[6])
             _, miner, net = self.who()
             if not self.allowed(con, miner, net):
                 return None
             # a batch this miner has not answered, the one with the fewest results first
-            row = con.execute("""select b.raw from batch b where b.state = 'open'
+            row = con.execute("""select b.raw from batch b where b.state = 'open' and coalesce(b.version, 1) = ?
                                  and not exists (select 1 from result r where r.batch = b.hash and r.miner = ?)
-                                 order by (select count(*) from result r where r.batch = b.hash), random() limit 1""", (miner,)).fetchone()
+                                 order by (select count(*) from result r where r.batch = b.hash), random() limit 1""", (version, miner)).fetchone()
             return self.reply(200, row[0]) if row else self.reply(204)
 
     def do_POST(self):
-        if urlparse(self.path).path != "/sky/v1/result":
+        if urlparse(self.path).path not in ("/sky/v1/result", "/sky/v2/result", "/sky/v3/result"):
             return self.reply(404)
         size = int(self.headers.get("content-length") or 0) if (self.headers.get("content-length") or "0").isdigit() else 0
         if not 44 <= size <= MOST_BYTES:
@@ -350,12 +581,17 @@ def main():
     p.add_argument("db")
     p.add_argument("--fields", type=int, default=4, help="ingest: random places of the sector")
     p.add_argument("--per", type=int, default=50, help="ingest: light curve files after each place")
+    p.add_argument("--list", action="store_true", help="ingest: batches of version 2, which name the files for the miners to read")
+    p.add_argument("--strip", type=int, nargs=4, metavar=("SECTOR", "CAMERA", "CCD", "FIRST"), help="ingest: one batch of version 3")
+    p.add_argument("--limit", type=int, default=I.MOST_STARS, help="ingest --strip: most stars")
     p.add_argument("--size", type=int, default=64, help="light curves in a batch")
     p.add_argument("--pace", type=float, default=2.0, help="most files read from the archive per second")
     p.add_argument("--pixel-every", type=float, default=60.0, help="seconds between two pixel tests (about 10 MB each)")
     p.add_argument("--page", type=int, default=25, help="watch: light curve files read between two rounds of sorting and feed writing")
     p.add_argument("--ahead", type=int, default=50, help="watch: batches that may wait for miners")
     p.add_argument("--every", type=float, default=6.0, help="watch: hours between two looks for new sectors")
+    p.add_argument("--ahead-images", type=int, default=0, help="watch: strips of full-frame images (version 3) that may wait for miners; 0 cuts none")
+    p.add_argument("--audit-every", type=float, default=24.0, help="watch: hours between two audits of a batch of version 3 (it reads the whole strip); 0 for none")
     p.add_argument("--feed", help="watch: file to rewrite with what the page of the site shows")
     p.add_argument("--seed", type=int, default=2026)
     p.add_argument("--host", default="127.0.0.1")

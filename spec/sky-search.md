@@ -233,3 +233,215 @@ for each of the six widths: about `24,343 * (n + 6 * m)` additions in all, about
 A high score is not a detection. On real light curves, noise alone gives as many repeating dips as the stars do
 (`science/tess-faint`, the flipped light curves). The entries are candidates for the tests that follow on the
 server, and the pixel test sorts them.
+
+## 14. Version 2: the miner reads the light curves
+
+In version 1 the server downloads every light curve file and turns it into slots, which ties the pace of the
+search to one server's network. In version 2 the batch names files of the public archive, and each miner
+downloads and prepares them itself. The preparation (section 16) uses 64-bit floating point in a fixed order of
+operations: additions, subtractions, products and quotients, which IEEE 754 rounds the same way everywhere, and
+medians picked by rank. Two correct implementations return the same bytes, as in version 1. The search of the
+slots is the search of sections 4 to 6.
+
+Version 1 stays: a server can hand out both, and a miner that only knows version 1 keeps working.
+
+## 15. The batch file of version 2
+
+Little-endian, no padding.
+
+| Bytes | Field |
+|---|---|
+| 4 | `NEBS` |
+| 2 | version, 2 |
+| 2 | zero |
+| 4 | number of items, at most 256 |
+| then, for each item | |
+| 1 | flags: 0, or 1 to search the light curve with its flux flipped |
+| 1 | zero |
+| 2 | `k`, the length of the key |
+| `k` | the key, ASCII |
+
+A key is `mast/hlsp/tglc/s` and four digits (the sector), then `/`, then 1 to 200 characters among letters,
+digits, `_`, `.`, `/` and `-`, ending in `.fits`. It never holds `..`. A reader rejects the whole file when the
+magic or the version is different, there are more than 256 items, a flag is above 1, a key breaks this rule or runs
+past the end of the file, or bytes follow the last item.
+
+The file of a key is `http://stpubdata.s3.amazonaws.com/` followed by the key: the public bucket of the MAST archive,
+which holds the TESS-Gaia light curves (TGLC). A miner reads nothing else and sends the archive nothing about itself.
+A 404 reply is the status "missing" of section 17. Any other failure, or a reply shorter than its `Content-Length`,
+is tried again, and when a file still cannot be read the miner sends no result for the batch.
+
+## 16. From a file to slots
+
+All values are 64-bit floats. The median of a list is its middle value after sorting, or `(a + b) / 2` of the two
+middle values when the count is even. `scatter(v)` is `1.4826 * median(|v[i] - median(v)|)`.
+
+1. The file is FITS: a primary header, then a binary table. Only header cards with `= ` in columns 9 and 10 count,
+   the first card of a keyword wins, and a value is a quoted string (`''` stands for a quote, trailing spaces
+   removed) or the text before `/`. From the primary header: `TICID` (a whole number, quoted or not), `RA_OBJ`,
+   `DEC_OBJ` and `TESSMAG` (numbers; a `D` exponent reads as `E`). From the table: the columns `time`,
+   `cal_aper_flux`, `TESS_flags` and `TGLC_flags`, each of format `D`, `E`, `I`, `J` or `K` with a repeat count of 1,
+   big-endian, read as floats. Every column of the table has a format among `L`, `B`, `A`, `I`, `J`, `K`, `E` and
+   `D`, with an optional repeat count, and the columns of a row add up to `NAXIS1`. A file that breaks any of this
+   is "unreadable".
+2. When `TESSMAG > 13.5` is false, the status is "not faint".
+3. A row is kept when its time and flux are finite, both flags are 0 and the flux is above 0. Let `t` and `f` be the
+   kept rows in file order and `N` their count. The status is "too few points" when `N < 2000` if `N < 2` or
+   `median(t[i+1] - t[i]) < 0.0125`, and when `N < 660` otherwise (about 14 days at a cadence of 10 or 30 minutes).
+4. When a time is below `t[0]`, the status is "unusable". Otherwise each `f[i]` is divided by `median(f)`.
+5. The trend: `w = 1 / median(t[i+1] - t[i])`, unusable when not finite or `9 * 10^15` or more, and
+   `n = max(3, floor(w) | 1)` (bitwise or; 3 when `w` is below 1).
+   The flux is padded with `n div 2` copies of `f[0]` before and of `f[N-1]` after, and `trend[i]` is the median of
+   the `n` padded values from position `i`. Then `flat[i] = f[i] / trend[i] - 1`, with 1 in place of a trend that
+   is not above 0.
+6. The cleaning keeps a row when `flat[i] < median(flat) + 4 * scatter(flat)` and the row is in no edge of a gap.
+   A gap is a step `t[i+1] - t[i] > 0.3`. The runs between gaps start at `t[0]` and after each gap, and end before
+   each gap and at `t[N-1]`. For a run from `a` to `b`, the edges are `a <= t < a + 1` and `b - 0.25 < t <= b`.
+7. The hour of a kept row is `floor((t[i] - t[0]) * 24)`. With no kept row, or a last hour of 2048 or more, the
+   status is "unusable". `m[h]` is the median of `flat` over the kept rows of hour `h`.
+8. `scale` is `scatter` of the `m[h]`, or `0.0001` when that is 0. Slot `h` is
+   `clamp(round(m[h] / scale * 16), -127, 127)`, rounding halves to even, for each hour with rows, and -128 for the
+   hours between them. There are `last hour + 1` slots. The status is "searched".
+
+An item with the flag 1 has its slots flipped: each slot other than -128 changes sign.
+
+## 17. Status of a light curve
+
+| Value | Status |
+|---|---|
+| 0 | searched |
+| 1 | not faint |
+| 2 | too few points |
+| 3 | unusable |
+| 4 | unreadable |
+| 5 | missing from the archive |
+
+## 18. The result file of version 2
+
+Little-endian, no padding. The header is that of section 8 with the version 2. Then, for each item in the order of
+the batch, one record:
+
+| Bytes | Field |
+|---|---|
+| 1 | status (section 17) |
+| 1 | zero |
+| 2 | `n`, the number of slots; 0 unless the status is 0 |
+| 8 | TIC number; 0 when the file is unreadable or missing |
+| 8 | RA, a 64-bit float; 0 when the file is unreadable or missing |
+| 8 | Dec, the same |
+| 8 | TESS magnitude, the same |
+| 8 | time of slot 0 (`t[0]`, in the file's days); 0 unless the status is 0 |
+| 8 | `scale`; 0 unless the status is 0 |
+| `n` | the slots |
+| 512 | the 32 entries of section 6, as in section 8; zeros unless the status is 0 |
+
+## 19. Checks and transport of version 2
+
+`GET /sky/v2/batch` answers 200 and a batch of version 2, or 204, with the query fields of section 10. A result of
+version 2 goes to `POST /sky/v2/result`. A server without version 2 answers 404 to the first: the miner then asks
+for a batch of version 1.
+
+The server reads the files of a few items of each batch before it leaves and keeps their records: a result that
+differs on one of them is refused. It refuses entries on a light curve that was not searched, and checks a few
+entries one by one on the slots the result returns (section 9). Two miners that return the same file agree on the
+slots as well as on the entries. When two results differ, the server reads every file of the batch itself.
+
+- `science/sky-search/archive.py` is the Python reference of sections 14 to 18; `python archive.py --check` runs
+  its self-check without network.
+- `node/crates/neb-sky` has the same in Rust (`archive`, `fits`), and `neb-sky` asks for version 2 first.
+- `vectors/sky-search-archive.txt` holds four light curve files that both references build from integers (the
+  generator is in each), a broken file, a missing one, the record of each item and the hash of the result file.
+
+## 20. Version 3: the miner makes the light curves
+
+The TESS-Gaia light curves of version 2 cover sectors 1 to 55. The full-frame images of TESS, in the same public
+bucket, cover later sectors too. In version 3 a batch is a strip of rows of one camera CCD over a whole sector,
+with the pixels of the faint stars in it. The miner reads only those rows of each image, measures each star in a
+small aperture (section 23), and makes the slots and the entries as in version 2. A strip of 15 rows is about
+150 KB per image, so a batch downloads 0.5 to 1.5 GB depending on the sector. A miner takes these batches only when
+its operator asks for them.
+
+## 21. The batch file of version 3
+
+Little-endian, no padding.
+
+| Bytes | Field |
+|---|---|
+| 4 | `NEBS` |
+| 2 | version, 3 |
+| 2 | zero |
+| 4 | number of stars, at most 2048 |
+| 2 | sector |
+| 1 | camera, 1 to 4 |
+| 1 | CCD, 1 to 4 |
+| 4 | number of images |
+| 32 | BLAKE3 of the image keys in order, each followed by a newline (0x0A) |
+| 2 | first row of the strip |
+| 2 | rows in the strip, 9 to 64 |
+| then, for each star | |
+| 1 | flags: 0, or 1 to search the light curve with its flux flipped |
+| 1 | zero |
+| 2 | column of the aperture center in the image, from 0 |
+| 2 | row of the aperture center in the image, from 0 |
+
+A star's row is at least the first row plus 4 and below the first row plus the rows minus 4, and its column is at
+least 4. A reader rejects the whole file when the magic or the version is different, a count or a range breaks
+these rules, or the file is not exactly as long as the table says.
+
+The images are the keys of the bucket under `tess/public/ffi/s` and the sector in four digits, then a year folder,
+then a day folder, then `<camera>-<ccd>/`, that end in `_ffic.fits`: the calibrated full-frame images. The miner
+lists them (folders with the delimiter `/`, every page of each listing) and sorts them as byte strings. When their
+count or their hash differs from the batch, it sends no result.
+
+## 22. Reading an image
+
+For each image in order, the miner reads the file from byte 0: 23,040 bytes first, then twice as many while the two
+headers run past what was read, up to 8 times as many. A file shorter than what was asked gives what it has.
+
+- The primary header holds `SIMPLE = T`, `NAXIS` 0 or no `NAXIS`, and the numbers `TSTART` and `TSTOP`.
+- The second header holds `XTENSION = 'IMAGE'` and the whole numbers `BITPIX` (-32), `NAXIS1` (the width),
+  `NAXIS2` (the height) and `DQUALITY`. The pixels start right after it.
+
+When an image breaks this, or the strip does not fit it (the first row plus the rows above the height, or a column
+plus 4 not below the width), the miner sends no result. An image whose `DQUALITY` is not 0 is skipped. Otherwise
+the miner reads bytes `start + first * width * 4` to `start + (first + rows) * width * 4 - 1`: the rows of the
+strip, big-endian 32-bit floats, each widened to 64 bits. The time of the image is `(TSTART + TSTOP) / 2`. A read
+that still fails after a few tries means no result for the batch.
+
+## 23. The flux of a star in an image
+
+For the star at column `c` and row `r`:
+
+1. The background is the median (section 16) of the pixels at a Chebyshev distance of 3 or 4 from `(c, r)` that
+   hold a finite value. There are at most 56 of them, and with fewer than 28 the image gives no flux for this star.
+2. The flux is the sum of `pixel - background` over the 9 pixels at a distance of at most 1, rows in increasing
+   order and, in each row, columns in increasing order, starting from 0. When one of those pixels is not finite,
+   the image gives no flux for this star.
+
+The light curve of the star is the time and the flux of each image that gave one, in the order of the images.
+Section 16 makes the slots from step 3 on, with no flag columns: step 3 keeps the rows with a finite time and a
+finite flux above 0. The status is 0, 2 or 3.
+
+## 24. Result, checks and transport of version 3
+
+The result file is that of section 18 with the version 3, one record per star in the order of the batch. TIC, RA,
+Dec and magnitude are zero: the server knows the stars. `GET /sky/v3/batch` answers 200 and a batch of version 3,
+or 204, and `POST /sky/v3/result` takes the result. A miner asks for version 3 first when it takes these batches,
+then for version 2, then for version 1.
+
+The server cuts a batch without reading a pixel. It lists the images of the CCD, reads the coordinates of the
+middle image, takes the stars of TESS magnitude 13.5 to 16 from the TESS Input Catalog, and places each on the
+nearest pixel (`science/sky-search/strips.py`). A strip is 15 rows: the stars of its 7 middle rows, and 4 rows
+above and below for their background.
+
+The server checks the form of a result, that a light curve that was not searched has no entry, and a few entries
+one by one on the slots it returns. It cannot check the photometry without reading the strip, so now and then it
+reads a whole agreed batch itself and compares: a batch that fails is reopened, and the results that differ from
+the server's are dropped.
+
+- `science/sky-search/images.py` is the Python reference of sections 20 to 24; `python images.py --check` runs its
+  self-check without network.
+- `node/crates/neb-sky` has the same in Rust (`images`). `neb-sky --sky-images` takes batches of version 3.
+- `vectors/sky-search-images.txt` holds a strip over 2,100 small images that both references build from integers:
+  three stars, two of them dimming every 389 and every 233 images, the first one again with its flux flipped, one
+  image flagged and one pixel without a value. It gives the record of each star and the hash of the result file.

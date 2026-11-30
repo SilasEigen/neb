@@ -436,8 +436,9 @@ above and below for their background.
 
 The server checks the form of a result, that a light curve that was not searched has no entry, and a few entries
 one by one on the slots it returns. It cannot check the photometry without reading the strip, so now and then it
-reads a whole agreed batch itself and compares: a batch that fails is reopened, and the results that differ from
-the server's are dropped.
+reads the strip of an agreed batch again and measures 8 of its stars. When one record differs, the batch goes back
+in play and the miners that sent it are refused once. When two results of a strip differ, the batch goes back in
+play too, since the server never measures a whole strip itself.
 
 - `science/sky-search/images.py` is the Python reference of sections 20 to 24; `python images.py --check` runs its
   self-check without network.

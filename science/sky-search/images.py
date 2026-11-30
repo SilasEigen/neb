@@ -168,10 +168,12 @@ def photometry(rows, c, r):
     return total
 
 
-def run_strip(raw, archive=None, threads=8):
-    """the result file of version 3 of a strip batch"""
+def run_strip(raw, archive=None, threads=8, only=None):
+    """the result file of version 3 of a strip batch; with `only`, a list of star indices, the records of those stars
+    alone (the light audit of the server: little memory and processor, the same download)"""
     archive = archive or Archive()
     sector, camera, ccd, count, digest, first, nrows, stars = read_strip(raw)
+    picked = list(range(len(stars))) if only is None else list(only)
     keys = image_keys(archive, sector, camera, ccd)
     if len(keys) != count or keys_hash(keys) != digest:
         raise ValueError("the archive holds other images than the batch names")
@@ -184,17 +186,20 @@ def run_strip(raw, archive=None, threads=8):
             raise ValueError("the strip does not fit the image")
         a = start + first * width * 4
         rows = np.frombuffer(archive.range(key, a, a + nrows * width * 4 - 1), ">f4").reshape(nrows, width).astype(np.float64)
-        return t, [photometry(rows, c, r - first) for c, r, _ in stars]
+        return t, [photometry(rows, stars[i][0], stars[i][1] - first) for i in picked]
 
     with cf.ThreadPoolExecutor(threads) as ex:
         measured = [m for m in ex.map(one, keys) if m is not None]
     out = []
-    for i, (_, _, flipped) in enumerate(stars):
-        pts = [(t, f[i]) for t, f in measured if f[i] is not None]
+    for k, i in enumerate(picked):
+        flipped = stars[i][2]
+        pts = [(t, f[k]) for t, f in measured if f[k] is not None]
         t = np.array([p[0] for p in pts], np.float64)
         f = np.array([p[1] for p in pts], np.float64)
         status, x, start, scale = A.curve(t, f)
         out.append(A.pack(status, (0, 0.0, 0.0, 0.0), x, start, scale, flipped))
+    if only is not None:
+        return out
     return struct.pack("<4sHH32sI", S.RESULT_MAGIC, VERSION, 0, S.blake3(raw), len(stars)) + b"".join(out)
 
 
@@ -305,7 +310,11 @@ def check():
     rows[8, 0:8] = np.nan
     rows[1:9, 8] = np.nan
     assert photometry(rows, 4, 4) is None  # fewer than 28 pixels of background left
-    print("ok: strip batches, photometry")
+    small = vector_archive(2100)
+    raw = vector_batch(small)
+    whole = [r["bytes"] for r in read_result(run_strip(raw, small, 1))[1]]
+    assert run_strip(raw, small, 1, [3, 1]) == [whole[3], whole[1]], "a sample gives the records of the whole run"
+    print("ok: strip batches, photometry, sample of stars")
 
 
 if __name__ == "__main__":

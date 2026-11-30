@@ -60,8 +60,8 @@ sets another number. When the server has no batch, it asks again every minute.
 `neb-sky` reads what it needs from the archive itself. It asks for a batch of version 3 first (a strip of one CCD
 over a whole sector, 0.5 to 1.5 GB to download), then version 2 (light curve files of about 150 KB each), then
 version 1. `--sky-light` leaves out version 3 for a small connection. `watch --ahead-images N` cuts strips of the newest sectors of full-frame images, and
-`--audit-every H` makes the server read one agreed strip again every H hours (24 by default) to check the
-photometry of the miners. `python batch_server.py ingest sky.db --strip SECTOR CAMERA CCD FIRST_ROW --limit N` cuts
+`--audit-every H` makes the server read one agreed strip again every H hours (24 by default) and measure 8 of its
+stars, to check the photometry of the miners. `python batch_server.py ingest sky.db --strip SECTOR CAMERA CCD FIRST_ROW --limit N` cuts
 one strip for a test.
 `sky_client.py` does the same with the Python reference. `python batch_server.py ingest sky.db --fields 2 --list`
 cuts a few batches of version 2 for a test.
@@ -137,7 +137,9 @@ of the light curve traffic. The pixel test stays on the server.
   light of neighbors falls in the aperture: on TIC 122061758 the eclipse is about 8% deep in the aperture against
   about 23% in its TESS-Gaia light curve. The pixel test says which star dims.
 - The server cannot check the photometry of a strip without reading it, about 0.5 to 1.5 GB. It reads one agreed
-  strip every `--audit-every` hours; between two audits, two miners that send the same wrong file get agreed.
+  strip every `--audit-every` hours and measures 8 of its stars, with about 60 MB of memory; between two audits, two
+  miners that send the same wrong file get agreed. A real audit of the strip of sector 40 took 3 minutes and
+  agreed with the two miners.
 - The depth of a signal is read from the slots, and a slot cannot go below about 8 times the scatter. On a deep
   eclipse the depth is a lower bound, and the feed marks it.
 - The archive holds sectors 1 to 55. A new sector is read when its light curves appear there, which is later than

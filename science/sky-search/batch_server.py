@@ -430,6 +430,11 @@ def settle(a, con=None):
     """computes the result of each disputed batch and drops the results that differ from it"""
     con = con or db(a.db, True)
     for batch, raw, version in con.execute("select hash, raw, version from batch where state = 'disputed'").fetchall():
+        if version == 3:  # two miners differ on a strip: it goes back in play rather than be measured here
+            reopen(con, batch)
+            con.commit()
+            print("batch %s reopened after a dispute" % batch[:12], flush=True)
+            continue
         right = compute(raw, version)
         name = hashlib.sha256(right).hexdigest()
         wrong = [m for m, h in con.execute("select miner, hash from result where batch = ?", (batch,)) if h != name]
@@ -448,18 +453,36 @@ def compute(raw, version):
     return A.run_list(raw) if version == 2 else I.run_strip(raw) if version == 3 else S.run(raw)
 
 
-def audit(con):
-    """reads one agreed batch of version 3 again from the archive, the oldest not audited: when the miners' answer is
-    not the right one, the batch is reopened as disputed and `settle` drops the wrong results"""
+AUDIT_STARS = 8  # stars of a strip the audit measures again: the whole strip would take hours and gigabytes of memory here
+
+
+def reopen(con, batch, why=None):
+    """a batch of version 3 back in play: its results and signals dropped, and the miners that sent them refused once
+    when `why` says why. The server never measures a whole strip itself."""
+    if why:
+        con.executemany("insert into refused values (?, ?, ?, ?)",
+                        [(m, batch, why, time.time()) for m, in con.execute("select miner from result where batch = ? and miner != 'server'", (batch,))])
+    con.execute("delete from result where batch = ?", (batch,))
+    con.execute("delete from signal where batch = ?", (batch,))
+    con.execute("update batch set state = 'open', answer = null, sifted = 0, audited = 0, flat = null, flat_result = null where hash = ?", (batch,))
+    con.execute("update curve set status = -1 where batch = ?", (batch,))
+
+
+def audit(con, rng=random):
+    """reads the strip of one agreed batch of version 3 again from the archive, the oldest not audited, and measures
+    AUDIT_STARS of its stars: when one record differs from the miners' answer, the batch is reopened and the miners that
+    sent that answer are refused once"""
     row = con.execute("select hash, raw, answer from batch where version = 3 and state = 'agreed' and audited = 0 order by made limit 1").fetchone()
     if not row:
         return False
     batch, raw, answer = row
-    right = compute(raw, 3)
+    body = con.execute("select raw from result where batch = ? and hash = ? limit 1", (batch, answer)).fetchone()[0]
+    recs = I.read_result(body)[1]
+    picked = sorted(rng.sample(range(len(recs)), min(AUDIT_STARS, len(recs))))
+    right = I.run_strip(raw, only=picked)
     con.execute("update batch set audited = 1 where hash = ?", (batch,))
-    if hashlib.sha256(right).hexdigest() != answer:
-        con.execute("update batch set state = 'disputed', sifted = 0 where hash = ?", (batch,))
-        con.execute("delete from signal where batch = ?", (batch,))
+    if right != [recs[i]["bytes"] for i in picked]:
+        reopen(con, batch, "failed an audit")
         print("batch %s failed its audit" % batch[:12], flush=True)
     con.commit()
     return True

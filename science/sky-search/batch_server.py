@@ -181,7 +181,8 @@ def next_strip(con, rng, archive=None):
     import strips as T
     archive = archive or I.Archive()
     state = lambda k: (con.execute("select value from state where key = ?", (k,)).fetchone() or [""])[0]  # noqa: E731
-    sectors = sorted((int(d[-5:-1]) for d in archive.list(I.ROOT, True) if re.search(r"/s\d{4}/$", d)), reverse=True)
+    # the survey sectors, newest first; the archive also holds folders with other numbers (s1751), left out
+    sectors = sorted((int(d[-5:-1]) for d in archive.list(I.ROOT, True) if re.search(r"/s0\d{3}/$", d)), reverse=True)
     for sector in sectors:
         if state("images-done:%d" % sector):
             continue

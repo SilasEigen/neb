@@ -249,8 +249,7 @@ pub fn run_strip<S: Source>(raw: &[u8], src: &S, threads: usize) -> Result<Vec<u
         }
         let a = img.start + strip.first * img.width * 4;
         let bytes = src.range(key, a, a + strip.rows * img.width * 4 - 1, false).map_err(StripError::Read)?;
-        let rows: Vec<f64> =
-            bytes.chunks_exact(4).map(|b| f64::from(f32::from_be_bytes([b[0], b[1], b[2], b[3]]))).collect();
+        let rows: Vec<f64> = bytes.as_chunks::<4>().0.iter().map(|b| f64::from(f32::from_be_bytes(*b))).collect();
         Ok(Some((
             img.time,
             strip.stars.iter().map(|s| photometry(&rows, img.width, s.column, s.row - strip.first)).collect(),

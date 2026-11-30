@@ -19,6 +19,8 @@ CENTER = ROWS - 2 * I.RING[1]  # rows whose stars a strip measures: 7
 SCIENCE_ROWS = 2048
 COLUMNS = (44, 2091)  # first and last science column
 FAINT = (13.5, 16.0)  # TESS magnitudes of the stars measured
+SEGMENT = 128  # columns of the strip in one question to the catalog
+PAD = 0.01  # degrees added around each box
 MAST = "https://mast.stsci.edu/api/v0/invoke"
 
 
@@ -59,18 +61,19 @@ def stars(header, first):
     from astropy.wcs import WCS
     w = WCS(fits.Header.fromstring(header))
     lo, hi = first + I.RING[1], first + I.RING[1] + CENTER  # rows of the centers: lo <= row < hi
-    xs = np.linspace(COLUMNS[0], COLUMNS[1], 40)
-    corners = np.array([(x, y) for x in xs for y in (lo - 0.5, hi - 0.5)])
-    sky = w.all_pix2world(corners, 0)
-    ra, dec = sky[:, 0], sky[:, 1]
-    pad = 0.01
-    boxes = [(ra.min() - pad, ra.max() + pad)]
-    if ra.max() - ra.min() > 180:  # the strip crosses RA 0
-        boxes = [(0.0, ra[ra < 180].max() + pad), (ra[ra >= 180].min() - pad, 360.0)]
     found = {}
-    for a, b in boxes:
-        for row in tic(a, b, dec.min() - pad, dec.max() + pad):
-            found[row[0]] = row
+    # the strip is long and thin and lies at an angle on the sky: one box around all of it would hold far more stars
+    # than the strip, so the catalog is asked piece by piece, SEGMENT columns at a time
+    for c0 in range(COLUMNS[0], COLUMNS[1] + 1, SEGMENT):
+        xs = np.linspace(c0 - 0.5, min(c0 + SEGMENT, COLUMNS[1] + 1) - 0.5, 4)
+        sky = w.all_pix2world(np.array([(x, y) for x in xs for y in (lo - 0.5, hi - 0.5)]), 0)
+        ra, dec = sky[:, 0], sky[:, 1]
+        boxes = [(ra.min() - PAD, ra.max() + PAD)]
+        if ra.max() - ra.min() > 180:  # the piece crosses RA 0
+            boxes = [(0.0, ra[ra < 180].max() + PAD), (ra[ra >= 180].min() - PAD, 360.0)]
+        for a, b in boxes:
+            for row in tic(a, b, dec.min() - PAD, dec.max() + PAD):
+                found[row[0]] = row
     if not found:
         return []
     rows = list(found.values())

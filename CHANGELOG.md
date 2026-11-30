@@ -6,6 +6,20 @@ the software version: a node checks them, not the software version.
 
 ## [Unreleased]
 
+## [1.0.12] - 2026-11-30
+
+Same protocol, network, genesis and dataset file as 1.0.11, and the nodes and miners of 1.0.2 to 1.0.12 work together.
+No consensus rule changes, and the node code is the same as in 1.0.11. Node and pool operators on 1.0.11: no action is
+needed. Miners who run the sky search should update `neb-sky`.
+
+- `neb-sky` reads the data it needs from NASA's public archive itself: the light curve files a batch names, or a strip
+  of rows of the TESS full-frame images, from which it makes the light curves of the faint stars in the strip. A batch
+  of images downloads 0.5 to 1.5 GB, and `--sky-light` leaves those batches out. `neb-miner-cpu` and `neb-miner-gpu`
+  do the same with `--sky`.
+- `spec/sky-search.md` (sections 14 to 24) defines both jobs to the bit, with shared vectors and Python references.
+- Science: the batch server hands out both kinds of batch, reads a few files of each to check the results, and now and
+  then reads an agreed strip of images again.
+
 ## [1.0.11] - 2026-11-27
 
 Same protocol, network, genesis and dataset file as 1.0.10, and the nodes and miners of 1.0.2 to 1.0.11 work together.

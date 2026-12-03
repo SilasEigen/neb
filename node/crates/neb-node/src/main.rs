@@ -231,14 +231,12 @@ fn work_selftest() -> i32 {
         }
     };
     let template = work.job(id).expect("job");
-    let (job, attack) = (template.job.clone(), template.model.clone());
+    let job = template.job.clone();
     let ex = vec![0xABu8; job.extranonce_size as usize];
     let target = Target(job.target);
     let mut buffers = ShareBuffers::new();
     let nonce = (0u32..)
-        .find(|&n| {
-            target.admits(&buffers.ticket(&attack, &*template.dataset, &job.header(&ex, job.time_start, n).id()))
-        })
+        .find(|&n| target.admits(&template.on.ticket(&mut buffers, &job.header(&ex, job.time_start, n).id())))
         .expect("a nonce");
     let block = match work.submit(id, &ex, job.time_start, nonce) {
         Ok(b) => b,

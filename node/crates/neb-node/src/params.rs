@@ -188,6 +188,7 @@ pub fn chain_params(datasets: Vec<SharedDataset>) -> ChainParams {
         project_share_lock: project_share_lock(),
         datasets,
         upgrades: UPGRADES.to_vec(),
+        combined_from: None,
     }
 }
 

@@ -2,7 +2,10 @@
 //! spec/shares.md section 11.5).
 //!
 //! The node sends a model frame, then a job, and repeats both whenever the best
-//! block changes. An attempt is one nonce of the reference header of the job
+//! block changes. When the ticket of the job covers every slot, the node sends
+//! one model frame per slot, in slot order, before the job: the ticket is then
+//! `BLAKE3(digest_0 || ... || digest_(K-1) || key)`, each digest taken on the
+//! samples and the model of its slot. An attempt is one nonce of the reference header of the job
 //! (all-zero extranonce, `time_start`, nonce in bytes 76..80 little-endian):
 //! `key = BLAKE3(header)` and `ticket = ticket(model, dataset, key)`. A ticket
 //! that meets the share target is reported with a share frame; one that meets
@@ -33,8 +36,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use neb_block::Target;
-use neb_engines::{Engine, Prepared};
-use neb_pow::shares::{Model, SharedDataset};
+use neb_engines::{Engine, Prepared, combined_attempt};
+use neb_pow::shares::{MAX_SLOTS, Model, SharedDataset};
 use neb_work::frames::{self, FrameOut, Hello, Job, MSG_JOB, MSG_MODEL, MSG_RESULT, ResultMsg, ShareMsg, Submit};
 
 /// Nonces a thread takes from the shared counter at a time. About 4 ms of
@@ -89,6 +92,9 @@ pub struct Unit {
     generation: u64,
     pub job: Job,
     pub model: Arc<Model>,
+    /// The models the attempts are evaluated on, in slot order, each with the index of its dataset: one, `(slot,
+    /// model)`, or one per slot when the ticket covers every slot.
+    pub models: Vec<(u8, Arc<Model>)>,
     /// The reference header with the nonce field set to 0; the nonce is
     /// bytes 76..80, little-endian.
     pub header: [u8; 80],
@@ -100,17 +106,30 @@ pub struct Unit {
     /// next job (also after a rejection).
     found: AtomicBool,
     installed: Instant,
-    /// The model prepared for the engine, made by the first worker that needs it.
-    prepared: OnceLock<Arc<Prepared>>,
-    /// The slot of the model (spec/shares.md section 11.5): the dataset the attempts use.
+    /// The models prepared for their engines, each with the index of its engine, made by the first worker that
+    /// needs them.
+    prepared: OnceLock<Vec<(usize, Arc<Prepared>)>>,
+    /// The index of the dataset of `model` (spec/shares.md section 11.5).
     pub slot: u8,
 }
 
 impl Unit {
-    /// The model of the job prepared for `engine` (and checked against the reference when the engine is
-    /// optimised). Made once per job.
-    pub fn prepared(&self, engine: &Engine) -> &Arc<Prepared> {
-        self.prepared.get_or_init(|| engine.prepare(&self.model))
+    /// True when the ticket of the job covers every slot.
+    pub fn combined(&self) -> bool {
+        self.models.len() > 1
+    }
+
+    /// The models of the job, each prepared for the engine of its dataset (and checked against the reference when
+    /// the engine is optimised). Made once per job. Panics when a model has no engine: see `fits`.
+    fn prepared(&self, engines: &[Arc<Engine>]) -> &[(usize, Arc<Prepared>)] {
+        self.prepared
+            .get_or_init(|| self.models.iter().map(|(d, m)| (*d as usize, engines[*d as usize].prepare(m))).collect())
+    }
+
+    /// Whether every model of the job has an engine of its network: a miner without the dataset of a slot, or with
+    /// an old dataset file after an upgrade, cannot mine the job.
+    fn fits(&self, engines: &[Arc<Engine>]) -> bool {
+        self.models.iter().all(|(d, m)| engines.get(*d as usize).is_some_and(|e| e.arch() == m.arch()))
     }
 
     /// Takes up to `count` nonces that no worker has tried on this job:
@@ -309,12 +328,16 @@ fn frame_hello(name: &str) -> Vec<u8> {
 }
 
 /// Reader loop: a job is installed only after a model frame was received, and
-/// is mined on the latest model. A bad frame, a model that does not decode, or
-/// a job without a model ends the session.
+/// is mined on the model frames received since the job before it (the same
+/// models when there was none). A bad frame, a model that does not decode, more
+/// model frames than a ticket has slots, or a job without a model ends the
+/// session.
 fn read_frames(mut stream: TcpStream, shared: &Shared) {
     let mut buf: Vec<u8> = Vec::new();
     let mut tmp = [0u8; 65536];
-    let mut model: Option<(u8, Arc<Model>)> = None;
+    let mut models: Vec<(u8, Arc<Model>)> = Vec::new();
+    // Model frames received since the last job.
+    let mut fresh = 0usize;
     loop {
         match stream.read(&mut tmp) {
             Ok(0) | Err(_) => return,
@@ -326,12 +349,19 @@ fn read_frames(mut stream: TcpStream, shared: &Shared) {
                 Ok(FrameOut::Message { msg_type, payload, consumed }) => {
                     match msg_type {
                         MSG_MODEL => match frames::decode_model(payload) {
-                            Ok((slot, m)) => model = Some((slot, Arc::new(m))),
-                            Err(_) => return,
+                            Ok((slot, m)) if fresh < MAX_SLOTS => {
+                                if fresh == 0 {
+                                    models.clear();
+                                }
+                                models.push((slot, Arc::new(m)));
+                                fresh += 1;
+                            }
+                            _ => return,
                         },
                         MSG_JOB => {
-                            let (Ok(job), Some((slot, model))) = (Job::decode(payload), model.clone()) else { return };
-                            install(shared, job, slot, model);
+                            let (Ok(job), false) = (Job::decode(payload), models.is_empty()) else { return };
+                            fresh = 0;
+                            install(shared, job, models.clone());
                         }
                         MSG_RESULT => {
                             if let Ok(result) = ResultMsg::decode(payload) {
@@ -364,7 +394,8 @@ fn answer_latest(shared: &Shared, accepted: bool) {
 }
 
 /// Makes `job` current. Workers notice the new generation between attempts.
-fn install(shared: &Shared, job: Job, slot: u8, model: Arc<Model>) {
+fn install(shared: &Shared, job: Job, models: Vec<(u8, Arc<Model>)>) {
+    let (slot, model) = models[0].clone();
     let extranonce = vec![0u8; job.extranonce_size as usize];
     let header = job.header(&extranonce, job.time_start, 0).encode();
     let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -376,6 +407,7 @@ fn install(shared: &Shared, job: Job, slot: u8, model: Arc<Model>) {
         share_target: Target(job.share_target),
         job,
         model,
+        models,
         header,
         extranonce,
         next_nonce: AtomicU64::new(0),
@@ -405,16 +437,12 @@ fn work(session: &Session, engines: &[Arc<Engine>]) {
             thread::sleep(Duration::from_millis(20));
             continue;
         };
-        // A slot this miner has no dataset for cannot be mined: wait for the next job.
-        // A model of another network than the dataset's (a miner with an old dataset file after an upgrade) neither.
-        let fits = engines.get(unit.slot as usize).is_some_and(|e| e.arch() == unit.model.arch());
-        let Some((engine, worker)) =
-            engines.get(unit.slot as usize).zip(workers.get_mut(unit.slot as usize)).filter(|_| fits)
-        else {
+        // A job this miner lacks a dataset for cannot be mined: wait for the next job.
+        if !unit.fits(engines) {
             thread::sleep(Duration::from_millis(200));
             continue;
-        };
-        let prepared = unit.prepared(engine).clone();
+        }
+        let prepared = unit.prepared(engines);
         let mut header = unit.header;
         for nonce in (start as u64..start as u64 + len as u64).map(|n| n as u32) {
             if session.superseded(&unit) {
@@ -422,7 +450,10 @@ fn work(session: &Session, engines: &[Arc<Engine>]) {
             }
             header[76..80].copy_from_slice(&nonce.to_le_bytes());
             let key = *blake3::hash(&header).as_bytes();
-            let attempt = worker.attempt(&prepared, &key, &unit.share_target, &unit.target);
+            let attempt = match prepared {
+                [(w, one)] => workers[*w].attempt(one, &key, &unit.share_target, &unit.target),
+                _ => combined_attempt(&mut workers, prepared, &key, &unit.share_target, &unit.target),
+            };
             session.stats().attempts.fetch_add(1, Ordering::Relaxed);
             if attempt.share {
                 session.report_share(&unit, nonce);

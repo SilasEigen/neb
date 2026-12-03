@@ -14,7 +14,7 @@
 //! The table follows the model: it is built again for every model state, which costs one sample evaluation per
 //! sample of the dataset, spread over the threads of the machine.
 
-use neb_pow::shares::{Arch, CLIP, Dataset, Layer, Model, NB, sample_grad, share_indices};
+use neb_pow::shares::{Arch, CLIP, Dataset, Layer, Model, NB, sample_grad, share_indices, slot_indices};
 
 /// How the entries of one layer are kept in a row.
 #[derive(Clone, Copy, Debug)]
@@ -134,13 +134,23 @@ impl Table {
     /// The attempt `key`: its digest, its ticket and its sample indices. `acc` is the scratch of the caller; after
     /// the call its first `arch.weights()` entries are the clipped gradient of the attempt.
     pub fn eval(&self, key: &[u8; 32], acc: &mut Vec<i32>) -> TableEval {
+        self.eval_on(key, share_indices(key, self.n), acc)
+    }
+
+    /// As [`Table::eval`] on the samples of slot `slot` of an attempt that covers every slot
+    /// (`neb_pow::shares::slot_indices`). Only the digest and the indices are of use: the ticket of such an attempt
+    /// is made of the digests of all its slots.
+    pub fn eval_slot(&self, key: &[u8; 32], slot: usize, acc: &mut Vec<i32>) -> TableEval {
+        self.eval_on(key, slot_indices(key, slot, self.n), acc)
+    }
+
+    fn eval_on(&self, key: &[u8; 32], indices: [u32; NB], acc: &mut Vec<i32>) -> TableEval {
         let weights = self.arch.weights();
         if acc.len() < weights {
             acc.resize(weights, 0);
         }
         let acc = &mut acc[..weights];
         acc.fill(0);
-        let indices = share_indices(key, self.n);
         for &i in &indices {
             if !self.live[i as usize] {
                 continue;

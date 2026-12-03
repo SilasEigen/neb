@@ -11,7 +11,7 @@ use neb_engines::{Engine, EngineKind};
 use neb_node::params::NetworkParams;
 use neb_node::style::{ColorMode, Live, Log};
 use neb_node::{Node, NodeConfig};
-use neb_pow::shares::SyntheticDataset;
+use neb_pow::shares::{Arch, SharedDataset, SyntheticDataset, SyntheticDataset2};
 
 fn wait_for<F: Fn() -> bool>(f: F, seconds: u64) -> bool {
     let deadline = Instant::now() + Duration::from_secs(seconds);
@@ -47,9 +47,32 @@ fn the_avx512_miner_finds_blocks_that_the_node_accepts() {
     assert!(s.verified_hits > 0 && s.mismatches == 0 && !s.disabled, "{s:?}");
 }
 
+// A network of two slots whose ticket covers both from block 3 on: the miner follows the change (one model frame per
+// slot before each job), and the node, which checks every proof of work and every share with the reference, accepts
+// its blocks and lists its shares on both sides of the height. With the reference engine, then with the table.
+#[test]
+fn the_miner_follows_the_ticket_that_covers_every_slot() {
+    for kind in [EngineKind::Reference, EngineKind::Table] {
+        let datasets: Vec<SharedDataset> =
+            [Arch::Kep1, Arch::Ret2].map(|a| Arc::new(SyntheticDataset2::new(a)) as SharedDataset).to_vec();
+        let engines = mine_and_check_on(kind, datasets, Some(3));
+        if kind == EngineKind::Table {
+            let hits: u64 = engines.iter().map(|e| e.stats().verified_hits).sum();
+            assert!(hits > 0 && engines.iter().all(|e| e.stats().mismatches == 0), "{hits} hits");
+        }
+    }
+}
+
 fn mine_and_check(kind: EngineKind) -> Arc<Engine> {
+    mine_and_check_on(kind, vec![Arc::new(SyntheticDataset::new())], None).remove(0)
+}
+
+fn mine_and_check_on(kind: EngineKind, datasets: Vec<SharedDataset>, combined_from: Option<u32>) -> Vec<Arc<Engine>> {
     let t0 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as u32;
-    let dir = std::env::temp_dir().join(format!("neb-cpuminer-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("neb-cpuminer-{}-{}-{}", std::process::id(), kind.name(), datasets.len()));
+    let mut chain = demo::easy_params(t0, demo::PROJECT_LOCK);
+    (chain.datasets, chain.combined_from) = (datasets.clone(), combined_from);
     let _ = std::fs::remove_dir_all(&dir);
     let network = NetworkParams {
         name: "test",
@@ -63,7 +86,7 @@ fn mine_and_check(kind: EngineKind) -> Arc<Engine> {
         user_agent: "neb-test",
         dataset_names: &[],
         genesis: demo::easy_genesis(t0),
-        chain: demo::easy_params(t0, demo::PROJECT_LOCK),
+        chain,
     };
     let node = Node::open(NodeConfig { network, data_dir: dir.clone(), verify_pow: true }).expect("node");
     let live = Live::new();
@@ -71,9 +94,11 @@ fn mine_and_check(kind: EngineKind) -> Arc<Engine> {
     node.set_miner_lock(demo::MINER_LOCK);
     let work = node.start_work_service("127.0.0.1:0".parse().unwrap(), log, live).expect("work service");
 
-    let engine = Engine::new(kind, Arc::new(SyntheticDataset::new()));
-    assert_eq!(engine.active(), kind, "{:?}", engine.messages());
-    let miner = neb_cpuminer::start_with_engine(work.addr, vec![engine.clone()], 2, "test-miner").expect("miner");
+    let engines: Vec<Arc<Engine>> = datasets.into_iter().map(|d| Engine::new(kind, d)).collect();
+    for engine in &engines {
+        assert_eq!(engine.active(), kind, "{:?}", engine.messages());
+    }
+    let miner = neb_cpuminer::start_with_engine(work.addr, engines.clone(), 2, "test-miner").expect("miner");
     assert!(wait_for(|| node.height() >= 8, 120), "the chain stopped at height {}", node.height());
     let stats = miner.stats().clone();
     assert!(wait_for(|| stats.accepted.load(Ordering::Relaxed) >= 6, 20));
@@ -101,5 +126,5 @@ fn mine_and_check(kind: EngineKind) -> Arc<Engine> {
     drop(work);
     drop(node);
     let _ = std::fs::remove_dir_all(&dir);
-    engine
+    engines
 }

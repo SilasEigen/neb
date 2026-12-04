@@ -486,8 +486,8 @@ impl Node {
     }
 
     /// As `accept_block`. A peer session passes its budget, which is spent
-    /// only when the block reaches the proof check: one token for the proof
-    /// of the block and one for each share (spec/node.md section 8.1). The
+    /// only when the block reaches the proof check: one token per model evaluated for the proof
+    /// of the block and for each share (spec/node.md section 8.1). The
     /// proof and the shares are checked on the models of the parent and the
     /// grandparent, so a block whose parent is unknown, or whose parent model
     /// is not kept, is refused as an orphan.
@@ -522,7 +522,7 @@ impl Node {
         };
         // The node lock is released: waiting for tokens may take seconds.
         if let (true, Some(budget)) = (self.verify_pow, budget) {
-            for _ in 0..1 + block.shares.len() {
+            for _ in 0..(1 + block.shares.len()) * self.evaluations_at(height) {
                 budget.wait();
             }
         }

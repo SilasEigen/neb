@@ -15,6 +15,14 @@ use crate::budget::TokenBucket;
 use crate::node::{Node, NodeError, NodeInner};
 
 impl Node {
+    /// The models that one attempt of a block at `height` is evaluated on: one, or one per slot from the height
+    /// where the ticket covers every slot. The shares of the first such block follow the rule before it and are
+    /// counted like the others, which only makes the peer wait longer.
+    pub(crate) fn evaluations_at(&self, height: u32) -> usize {
+        let params = &self.inner.lock().expect("node lock").state.params;
+        if params.combined_at(height) { params.slots() } else { 1 }
+    }
+
     /// The job a session works on: the newest job while it is on the tip and younger than `JOB_REFRESH_SECS`, or a
     /// new one. Sessions share it, each with its own extranonce (spec/node.md section 7.1).
     pub fn current_job(&self, miner_lock: [u8; 32], now: u32) -> Result<u64, String> {

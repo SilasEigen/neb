@@ -22,17 +22,19 @@ struct DigestScanner {
     model: Option<Model>,
     buffers: ShareBuffers,
     wrong: bool,
+    capacity: u32,
 }
 
 impl DigestScanner {
-    fn boxed(dataset: &SharedDataset, wrong: bool) -> Box<dyn Scanner> {
-        Box::new(DigestScanner { dataset: dataset.clone(), model: None, buffers: ShareBuffers::new(), wrong })
+    fn boxed(dataset: &SharedDataset, wrong: bool, capacity: u32) -> Box<dyn Scanner> {
+        let (dataset, buffers) = (dataset.clone(), ShareBuffers::new());
+        Box::new(DigestScanner { dataset, model: None, buffers, wrong, capacity })
     }
 }
 
 impl Scanner for DigestScanner {
     fn capacity(&self) -> u32 {
-        CAPACITY
+        self.capacity
     }
 
     fn set_model(&mut self, _: &[i8], _: &[i8]) -> Result<(), String> {
@@ -45,6 +47,9 @@ impl Scanner for DigestScanner {
     }
 
     fn scan(&mut self, header: &[u8; 80], start: u32, count: u32, bound: &[u8; 32]) -> Result<Vec<u32>, String> {
+        if count > self.capacity {
+            return Err(format!("{count} nonces are more than the {} of one scan", self.capacity));
+        }
         let model = self.model.as_ref().expect("a model was given before the first scan");
         let mut header = *header;
         let admitted = |nonce: &u32| {
@@ -173,8 +178,9 @@ fn mine_through_the_height(wrong_slot: Option<usize>, magic_last: u8) -> u64 {
         .map(|(slot, ds)| {
             let wrong = wrong_slot == Some(slot);
             let faithful = ds.clone();
-            let fallback = wrong.then(|| Box::new(move || Ok(DigestScanner::boxed(&faithful, false))) as Fallback);
-            Lane { dataset: ds.clone(), scanner: DigestScanner::boxed(ds, wrong), fallback }
+            let fallback =
+                wrong.then(|| Box::new(move || Ok(DigestScanner::boxed(&faithful, false, CAPACITY / 4))) as Fallback);
+            Lane { dataset: ds.clone(), scanner: DigestScanner::boxed(ds, wrong, CAPACITY), fallback }
         })
         .collect();
     let combiner: Box<dyn Combiner> = Box::new(HostCombiner { digests: vec![vec![0; 8 * CAPACITY as usize]; 2] });
@@ -205,7 +211,8 @@ fn the_gpu_worker_mines_the_blocks_whose_ticket_covers_every_slot() {
 }
 
 /// The digests of slot 1 are wrong from the height on, while its tickets of one slot before the height are right:
-/// the check of the first combined job finds it and the kernel of that slot is replaced.
+/// the check of the first combined job finds it and the kernel of that slot is replaced, by one that holds a
+/// smaller batch: the worker goes on with batches of that size.
 #[test]
 fn a_kernel_with_wrong_digests_is_replaced() {
     assert_eq!(mine_through_the_height(Some(1), 0x32), 1, "the kernel of slot 1 was replaced once");

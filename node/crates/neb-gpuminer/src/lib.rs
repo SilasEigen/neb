@@ -509,7 +509,10 @@ pub fn spawn_worker_combined(
                                 return;
                             }
                         }
-                        continue; // scan the batch again
+                        // scan the batch again, unless it is larger than a batch of the new kernels
+                        if parts.iter().all(|(d, _)| count <= lanes[*d as usize].0.scanner.capacity()) {
+                            continue;
+                        }
                     }
                     break confirmed;
                 };
@@ -567,6 +570,8 @@ pub fn spawn_worker_combined(
                     }
                 }
             }
+            // a kernel that replaced another after the probes may hold a smaller batch
+            let count = count.min(scanner.capacity());
             let confirmed = loop {
                 let hits = match scanner.scan(&unit.header, start, count, &unit.share_target.0) {
                     Ok(h) => h,
@@ -598,7 +603,9 @@ pub fn spawn_worker_combined(
                     if !switch(scanner, fallback, &unit.model, "the kernel disagrees with the reference") {
                         return;
                     }
-                    continue; // scan the batch again with K0
+                    if count <= scanner.capacity() {
+                        continue; // scan the batch again with K0
+                    }
                 }
                 break confirmed;
             };

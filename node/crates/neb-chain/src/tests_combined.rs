@@ -98,6 +98,29 @@ fn nodes_agree_below_the_height_and_part_at_it() {
     assert_eq!(refused as u32 + 1, H);
 }
 
+// The update of a running node: a state written by a node that sets no height is read by one that sets it, and
+// follows the same chain across the height.
+#[test]
+fn a_state_saved_without_the_height_crosses_it() {
+    let genesis = demo::easy_genesis(T0);
+    let mut new = ChainState::from_genesis(params(Some(H)), genesis.clone()).expect("genesis");
+    let (blocks, hashes) = mine(&mut new, H + 3);
+    let before = (H - 2) as usize;
+    let mut old = ChainState::from_genesis(params(None), genesis.clone()).expect("genesis");
+    for block in &blocks[..before] {
+        old.connect_block(block).expect("a block below the height connects without it");
+    }
+    let mut chain = vec![genesis];
+    chain.extend_from_slice(&blocks[..before]);
+    let mut read = ChainState::from_snapshot(params(Some(H)), chain, &old.snapshot()).expect("the state is read");
+    for block in &blocks[before..] {
+        read.connect_block(block).expect("a block connects across the height");
+    }
+    assert_eq!((read.height(), read.tip_id()), (new.height(), new.tip_id()));
+    assert_eq!(models_hash(&read.tip_models()), hashes[hashes.len() - 1]);
+    assert!(read.snapshot() == new.snapshot(), "the two states differ after the height");
+}
+
 #[test]
 fn a_share_of_a_combined_round_is_checked_on_both_slots() {
     let genesis = demo::easy_genesis(T0);

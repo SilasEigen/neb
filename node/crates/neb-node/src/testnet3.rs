@@ -34,8 +34,8 @@ pub const GENESIS_BITS: u32 = POW_LIMIT_BITS;
 /// parent (spec/combined-ticket.md).
 pub const COMBINED_FROM: u32 = 200;
 
-/// No public relay yet: a node of this network is given its peers with `--connect` or `--seed`.
-pub const DEFAULT_SEEDS: [&str; 0] = [];
+/// The relay of this network. It listens on its own port, next to a relay of the main network.
+pub const DEFAULT_SEEDS: [&str; 1] = ["seed3.neuralenginebyte.org:3450"];
 
 /// Coinbase witness of spec/node.md section 6.6, 44 bytes: `height (u32 LE, 0) || extranonce (8) || miner data (32)`,
 /// derived from the beacon with the tags of this network.
@@ -124,6 +124,11 @@ mod tests {
             assert_ne!(net.chain_id(), other.chain_id());
             assert_ne!(net.magic, other.magic);
         }
+        // the values of docs/testnet.md
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(hex(&net.chain_id()), "9151b28251f8eb9938da9c22fbffd09cbbe50d519bff16efb47f2d7dd3720479");
+        assert_eq!(hex(&net.magic), "3890ff85");
+        assert_eq!((GENESIS_TIME, COMBINED_FROM), (1_796_342_400, 200));
         assert_ne!(Network::Testnet3.default_datadir(), Network::Mainnet.default_datadir());
         assert_ne!(Network::Testnet3.default_datadir(), params::DEFAULT_DATADIR);
     }
@@ -138,7 +143,10 @@ mod tests {
         assert_eq!(COMBINED_FROM % 2, 0);
         assert!(!chain.combined_at(COMBINED_FROM - 1) && chain.combined_at(COMBINED_FROM));
         assert!(!chain.commits_models_at(COMBINED_FROM - 1) && chain.commits_models_at(COMBINED_FROM));
-        assert!(!mainnet::chain_params(datasets()).combined_at(u32::MAX));
+        // the height of this network, far below the one of the main network
+        assert!(
+            COMBINED_FROM < mainnet::COMBINED_FROM && !mainnet::chain_params(datasets()).combined_at(COMBINED_FROM)
+        );
     }
 
     #[test]

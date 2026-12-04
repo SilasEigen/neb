@@ -1,16 +1,15 @@
-# NEB combined ticket (draft, not adopted)
+# NEB combined ticket
 
 ## 1. Scope
 
-This draft changes how the ticket of an attempt is computed on a network with K >= 2 model slots. From an
+This document changes how the ticket of an attempt is computed on a network with K >= 2 model slots. From an
 activation height `H`, an attempt covers every slot, so a block costs the same attempt at every height. It replaces
 parts of `spec/shares.md` sections 5.1, 5.4, 11.1, 11.2 and 11.5. The difficulty rule, the block and transaction
 formats, the share record, the gradient, the digest and the model step do not change.
 
-The main network sets no height. The node, the work service, the CPU miner and the GPU miner follow this draft
-behind the chain parameter `combined_from`, which is unset on the main network and on the test network of
-`--testnet`. The third test network (`--testnet3`) has the dataset file of the main network and sets the height
-200.
+The main network sets `H = 30420`. The third test network (`--testnet3`), which has the dataset file of the main
+network, sets `H = 200`. The test network of `--testnet` sets no height. The node, the work service, the CPU miner
+and the GPU miner read the height from the chain parameter `combined_from`.
 
 From the same height, a block's coinbase names the models of its parent (section 11).
 

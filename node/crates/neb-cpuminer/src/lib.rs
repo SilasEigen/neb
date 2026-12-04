@@ -353,8 +353,8 @@ fn read_frames(mut stream: TcpStream, shared: &Shared) {
                                 if fresh == 0 {
                                     models.clear();
                                 }
-                                models.push((slot, Arc::new(m)));
-                                fresh += 1;
+                                keep_model(&mut models, slot, Arc::new(m));
+                                fresh = models.len();
                             }
                             _ => return,
                         },
@@ -394,6 +394,15 @@ fn answer_latest(shared: &Shared, accepted: bool) {
 }
 
 /// Makes `job` current. Workers notice the new generation between attempts.
+/// Adds the model of a frame to those of the coming job. A model sent again replaces the one of its slot and keeps
+/// its place: it is not one more slot of the ticket.
+fn keep_model(models: &mut Vec<(u8, Arc<Model>)>, slot: u8, model: Arc<Model>) {
+    match models.iter_mut().find(|(s, _)| *s == slot) {
+        Some(known) => known.1 = model,
+        None => models.push((slot, model)),
+    }
+}
+
 fn install(shared: &Shared, job: Job, models: Vec<(u8, Arc<Model>)>) {
     let (slot, model) = models[0].clone();
     let extranonce = vec![0u8; job.extranonce_size as usize];
@@ -462,5 +471,23 @@ fn work(session: &Session, engines: &[Arc<Engine>]) {
                 session.report_solution(&unit, nonce);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_sent_again_replaces_the_one_of_its_slot() {
+        let model = |seed: u8| Arc::new(Model::from_seed(&[seed; 32]));
+        let (first, again, other) = (model(1), model(2), model(3));
+        let mut models = Vec::new();
+        keep_model(&mut models, 0, first);
+        keep_model(&mut models, 1, other.clone());
+        keep_model(&mut models, 0, again.clone());
+        assert_eq!(models.len(), 2, "two slots, not three");
+        assert!(models[0].0 == 0 && Arc::ptr_eq(&models[0].1, &again), "slot 0 keeps its place with the new model");
+        assert!(models[1].0 == 1 && Arc::ptr_eq(&models[1].1, &other));
     }
 }

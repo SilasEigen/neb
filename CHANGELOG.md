@@ -6,6 +6,17 @@ the software version: a node checks them, not the software version.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-04
+
+Network upgrade at block 30420 of the main network, around 2026-12-09 15:00 UTC. **Every node and every miner needs this release, or a miner that names this block, before block 30420.** Same protocol version, network, genesis and dataset file as 1.0.12. Up to block 30419 the release accepts the same blocks as 1.0.12, so it can be installed at any time before, on the same data directory. Wallet-only users: no action is needed.
+
+- Consensus, from block 30420: an attempt is evaluated on both models and its ticket is one hash over the two results, so every block costs the same attempt (`spec/combined-ticket.md`). The coinbase of a block names the models the block was mined on. A node of an earlier release refuses block 30420 and every block after it.
+- `neb-node`, `neb-miner-cpu` and `neb-miner-gpu` follow the rule on their own at that block. The work service sends one model per slot with each job, and the pool job names every slot (`spec/combined-ticket.md` section 6).
+- New third test network, `--testnet3`: the rules and the dataset file of the main network, with the upgrade at its block 200 (`docs/testnet.md`).
+- `neb-miner-gpu` keeps mining with smaller batches after it replaces a kernel. Before, the device thread could stop.
+- `neb-miner-cpu`: a model sent again for a slot replaces the model of that slot.
+- `neb-node`: the evaluation budget of a peer counts one evaluation per model for a block and its shares.
+
 ## [1.0.12] - 2026-11-30
 
 Same protocol, network, genesis and dataset file as 1.0.11, and the nodes and miners of 1.0.2 to 1.0.12 work together.

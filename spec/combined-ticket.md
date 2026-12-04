@@ -7,8 +7,10 @@ activation height `H`, an attempt covers every slot, so a block costs the same a
 parts of `spec/shares.md` sections 5.1, 5.4, 11.1, 11.2 and 11.5. The difficulty rule, the block and transaction
 formats, the share record, the gradient, the digest and the model step do not change.
 
-No network sets a height. The node, the work service, the CPU miner and the GPU miner follow this draft behind the
-chain parameter `combined_from`, which is unset on every network.
+The main network sets no height. The node, the work service, the CPU miner and the GPU miner follow this draft
+behind the chain parameter `combined_from`, which is unset on the main network and on the test network of
+`--testnet`. The third test network (`--testnet3`) has the dataset file of the main network and sets the height
+200.
 
 From the same height, a block's coinbase names the models of its parent (section 11).
 

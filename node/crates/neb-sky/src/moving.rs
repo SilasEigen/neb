@@ -63,7 +63,7 @@ pub fn read_batch(raw: &[u8]) -> Result<Stack, BatchError> {
     if raw.len() != HEAD + 2 * table + 4 * pixels {
         return Err(BatchError::Length);
     }
-    let pairs = |from: usize, count: usize| raw[from..from + 2 * count].chunks_exact(2).map(|b| [b[0], b[1]]);
+    let pairs = |from: usize, count: usize| raw[from..from + 2 * count].as_chunks::<2>().0.iter().copied();
     Ok(Stack {
         images,
         rows,

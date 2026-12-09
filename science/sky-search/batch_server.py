@@ -327,7 +327,7 @@ def watch(a):
 
     # `position` is where the reading has got to, `cursor:` in the database where it can start again: the light
     # curves read since the last batch are in memory only, so the cursor moves when a batch is cut
-    todo, position, next_look, last_pixel, last_feed, last_audit, strips_left, last_stale, idle, last_sift = [], {}, 0.0, 0.0, 0.0, time.time(), True, 0.0, True, 0.0
+    todo, position, next_look, last_pixel, last_feed, last_audit, strips_left, last_stale, idle, last_sift = [], {}, 0.0, 0.0, 0.0, time.time(), True, 0.0, False, time.time()
 
     def write_feed():  # the file the page of the site reads, replaced in one step, at most once a minute
         nonlocal last_feed
@@ -341,12 +341,13 @@ def watch(a):
         write_feed()
         settle(a, con)
         open1, open2 = (con.execute("select count(*) from batch where state = 'open' and coalesce(version, 1) = ?", (v,)).fetchone()[0] for v in (1, 2))
-        # sorting a batch takes minutes: miners get their batches first, and a batch is sorted when they have a line of
-        # them ahead, when there was nothing to cut, or when none was sorted for 15 minutes
-        if idle or open2 >= a.ahead or time.time() - last_sift >= 900:
+        # sorting a batch and preparing a strip take minutes: miners get their batches of stars first. The slow work
+        # runs when they have a line of batches ahead or when there was nothing to cut, and a batch is sorted anyway
+        # when none was for 15 minutes
+        quiet, idle = idle or open2 >= a.ahead, True
+        if quiet or time.time() - last_sift >= 900:
             sift.detect_new(con, write_feed, 1)
             last_sift = time.time()
-        idle = True
         if time.time() - last_pixel >= a.pixel_every and sift.pixels(con, a.pixel_every, 1):
             last_pixel = time.time()
         if time.time() - last_stale >= 3600:  # the archive can change under a strip that waits
@@ -355,7 +356,7 @@ def watch(a):
                 retire_stale(con)
             except (OSError, ValueError) as e:
                 print("strips not checked: %s" % str(e)[:80], flush=True)
-        if a.ahead_images and strips_left and con.execute("select count(*) from batch where state = 'open' and version = 3").fetchone()[0] < a.ahead_images:
+        if quiet and a.ahead_images and strips_left and con.execute("select count(*) from batch where state = 'open' and version = 3").fetchone()[0] < a.ahead_images:
             try:
                 strips_left = next_strip(con, rng)
             except (OSError, ValueError) as e:  # the archive or the catalog is away: try again on the next round

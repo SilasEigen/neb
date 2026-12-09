@@ -29,6 +29,7 @@ import os
 import re
 import sys
 import time
+import warnings
 
 import numpy as np
 
@@ -58,7 +59,10 @@ def center(header):
     """(RA, Dec) of the middle of the science pixels of a CCD, from the header of one of its images"""
     from astropy.io import fits
     from astropy.wcs import WCS
-    sky = WCS(fits.Header.fromstring(header)).all_pix2world([[(T.COLUMNS[0] + T.COLUMNS[1]) / 2, T.SCIENCE_ROWS / 2]], 0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # dates that astropy rewrites
+        w = WCS(fits.Header.fromstring(header))
+    sky = w.all_pix2world([[(T.COLUMNS[0] + T.COLUMNS[1]) / 2, T.SCIENCE_ROWS / 2]], 0)
     return float(sky[0][0]), float(sky[0][1])
 
 
@@ -68,7 +72,7 @@ def one_header(archive, sector, camera, chip):
     for day in days[len(days) // 2:] + days[:len(days) // 2]:
         keys = [k for k in archive.list("%s%d-%d/" % (day, camera, chip), False) if k.endswith("_ffic.fits")]
         if keys:
-            raw = archive.range(keys[0], 0, I.HEAD - 1, True)
+            raw = archive.range(keys[0], 0, 4 * I.HEAD - 1, True)  # the headers of the first sectors are the longest
             _, at = I.A.header(raw, 0)
             _, end = I.A.header(raw, at)
             return raw[at:end].decode("ascii", "replace")

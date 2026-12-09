@@ -314,7 +314,21 @@ def check():
     raw = vector_batch(small)
     whole = [r["bytes"] for r in read_result(run_strip(raw, small, 1))[1]]
     assert run_strip(raw, small, 1, [3, 1]) == [whole[3], whole[1]], "a sample gives the records of the whole run"
-    print("ok: strip batches, photometry, sample of stars")
+    # a strip that waits while its sector fills is retired, and the newest sectors are left alone
+    import os
+    import tempfile
+
+    import batch_server
+    with tempfile.TemporaryDirectory() as d:
+        con = batch_server.db(os.path.join(d, "sky.db"), True)
+        con.execute("insert into batch (hash, raw, made, version) values ('a', ?, 0, 3)", (raw,))
+        assert batch_server.retire_stale(con, small) == 0
+        grown = Fake({**small.files, ROOT + "s0090/2025/299/3-2/tess2025299000000-s0090-3-2-0000-s_ffic.fits": b""})
+        assert batch_server.retire_stale(con, grown) == 1 and batch_server.retire_stale(con, grown) == 0
+        assert con.execute("select state from batch").fetchone() == ("retired",)
+        assert batch_server.next_strip(con, None, small) is False and not con.execute("select 1 from state").fetchall(), "one sector only: none is settled"
+        con.close()
+    print("ok: strip batches, photometry, sample of stars, stale strips")
 
 
 if __name__ == "__main__":

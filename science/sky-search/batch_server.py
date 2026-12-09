@@ -197,13 +197,31 @@ def cut_strip(con, sector, camera, chip, first, keys, found, rng):
     return h
 
 
+SETTLED = 2  # the newest sectors of the archive are still filling: a strip cut there names images that change later
+
+
+def retire_stale(con, archive=None):
+    """retires the open batches of version 3 whose CCD the archive no longer lists as it did when the strip was cut:
+    the count and the hash of the images are in the batch, so no miner can run it any more. Returns how many."""
+    archive, n = archive or I.Archive(), 0
+    for h, raw in con.execute("select hash, raw from batch where version = 3 and state = 'open'").fetchall():
+        sector, camera, chip, images, digest = I.read_strip(raw)[:5]
+        keys = I.image_keys(archive, sector, camera, chip)
+        if len(keys) != images or I.keys_hash(keys) != digest:
+            con.execute("update batch set state = 'retired' where hash = ?", (h,))
+            n += 1
+            print("batch %s retired: sector %d camera %d CCD %d has %d images, the strip names %d" % (h[:12], sector, camera, chip, len(keys), images), flush=True)
+    con.commit()
+    return n
+
+
 def next_strip(con, rng, archive=None):
-    """cuts the next strip of the newest sector of full-frame images not done yet; False when there is none"""
+    """cuts the next strip of the newest settled sector of full-frame images not done yet; False when there is none"""
     import strips as T
     archive = archive or I.Archive()
     state = lambda k: (con.execute("select value from state where key = ?", (k,)).fetchone() or [""])[0]  # noqa: E731
     # the survey sectors, newest first; the archive also holds folders with other numbers (s1751), left out
-    sectors = sorted((int(d[-5:-1]) for d in archive.list(I.ROOT, True) if re.search(r"/s0\d{3}/$", d)), reverse=True)
+    sectors = sorted((int(d[-5:-1]) for d in archive.list(I.ROOT, True) if re.search(r"/s0\d{3}/$", d)), reverse=True)[SETTLED:]
     for sector in sectors:
         if state("images-done:%d" % sector):
             continue
@@ -309,7 +327,7 @@ def watch(a):
 
     # `position` is where the reading has got to, `cursor:` in the database where it can start again: the light
     # curves read since the last batch are in memory only, so the cursor moves when a batch is cut
-    todo, position, next_look, last_pixel, last_feed, last_audit, strips_left = [], {}, 0.0, 0.0, 0.0, time.time(), True
+    todo, position, next_look, last_pixel, last_feed, last_audit, strips_left, last_stale = [], {}, 0.0, 0.0, 0.0, time.time(), True, 0.0
 
     def write_feed():  # the file the page of the site reads, replaced in one step, at most once a minute
         nonlocal last_feed
@@ -325,6 +343,12 @@ def watch(a):
         sift.detect_new(con, write_feed)  # miners can agree on batches faster than they are sorted: the page must not wait for the last one
         if time.time() - last_pixel >= a.pixel_every and sift.pixels(con, a.pixel_every, 1):
             last_pixel = time.time()
+        if time.time() - last_stale >= 3600:  # the archive can change under a strip that waits
+            last_stale = time.time()
+            try:
+                retire_stale(con)
+            except (OSError, ValueError) as e:
+                print("strips not checked: %s" % str(e)[:80], flush=True)
         if a.ahead_images and strips_left and con.execute("select count(*) from batch where state = 'open' and version = 3").fetchone()[0] < a.ahead_images:
             try:
                 strips_left = next_strip(con, rng)

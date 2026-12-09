@@ -6,6 +6,10 @@ the software version: a node checks them, not the software version.
 
 ## [Unreleased]
 
+- Sky search, strips of images (version 3): the server no longer cuts strips in the two newest sectors of the
+  archive, which are still filling, and retires a waiting strip whose images the archive no longer lists as the strip
+  names them. `neb-sky` and the miners leave strips aside for half an hour after one that does not match the archive,
+  and take another batch in the same round.
 - Sky search server, version 4: `science/sky-search/moving_feed.py` reads the full-frame images of a camera CCD from
   the archive and keeps the queue of stacks filled by itself, for the fields 36 degrees or more from the ecliptic. The
   server hands out one stack at a time, hands a disputed stack out again, and keeps the strongest paths of an agreed

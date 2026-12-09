@@ -48,6 +48,15 @@ pub struct Stats {
     pub refused: AtomicU64,
     /// Requests that failed.
     pub errors: AtomicU64,
+    /// Unix time before which no strip of images is asked for: the last one did not match the archive.
+    pub images_after: AtomicU64,
+}
+
+/// How long strips of images are left aside after one that did not match the archive.
+const IMAGES_ASIDE: u64 = 1800;
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Why a request failed.
@@ -289,14 +298,16 @@ pub fn round(config: &Config, stats: &Stats) -> Result<bool, Error> {
             return post(config, stats, "/sky/v4/result", &result);
         }
     }
-    if config.images {
+    if config.images && now() >= stats.images_after.load(Ordering::Relaxed) {
         let (status, raw) = request(config, "GET", "/sky/v3/batch", &[])?;
         if status == 200 {
-            let result = images::run_strip(&raw, &Archive, config.threads.max(8)).map_err(|e| match e {
-                images::StripError::Read(e) => e,
-                _ => Error::Reply,
-            })?;
-            return post(config, stats, "/sky/v3/result", &result);
+            match images::run_strip(&raw, &Archive, config.threads.max(8)) {
+                Ok(result) => return post(config, stats, "/sky/v3/result", &result),
+                Err(images::StripError::Read(e)) => return Err(e),
+                // the strip does not match the archive, and the server would hand it out again: strips are left
+                // aside for a while and the round goes on with another kind of batch
+                Err(_) => stats.images_after.store(now() + IMAGES_ASIDE, Ordering::Relaxed),
+            }
         }
     }
     let (status, raw) = request(config, "GET", "/sky/v2/batch", &[])?;
@@ -535,5 +546,67 @@ mod tests {
         assert!(round(&config, &stats).unwrap());
         assert_eq!(server.join().unwrap(), crate::run(&batch).unwrap());
         assert_eq!((stats.batches.load(Ordering::Relaxed), stats.curves.load(Ordering::Relaxed)), (1, 2));
+    }
+
+    /// A strip that does not match what the miner reads: strips are left aside and the round takes another batch.
+    #[test]
+    fn a_strip_that_does_not_match_leaves_the_round_going() {
+        let mut batch = b"NEBS\x01\0\0\0\x02\0\0\0".to_vec();
+        for n in [40u16, 0] {
+            batch.extend_from_slice(&n.to_le_bytes());
+            batch.extend((0..n).map(|i| if i % 9 < 2 { 0xB0 } else { 3 }));
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let served = batch.clone();
+        let server = thread::spawn(move || {
+            let mut routes = Vec::new();
+            for stream in listener.incoming().take(4) {
+                let mut stream = stream.unwrap();
+                let mut seen = Vec::new();
+                let mut buf = [0u8; 4096];
+                let (end, length) = loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    seen.extend_from_slice(&buf[..n]);
+                    if let Some(end) = seen.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&seen[..end]).to_string();
+                        let length: usize = head
+                            .split("Content-Length: ")
+                            .nth(1)
+                            .unwrap()
+                            .split("\r\n")
+                            .next()
+                            .unwrap()
+                            .parse()
+                            .unwrap();
+                        break (end + 4, length);
+                    }
+                };
+                while seen.len() < end + length {
+                    let n = stream.read(&mut buf).unwrap();
+                    seen.extend_from_slice(&buf[..n]);
+                }
+                let head = String::from_utf8_lossy(&seen[..end]).to_string();
+                let route = head.split(' ').nth(1).unwrap().split('?').next().unwrap().to_string();
+                let (code, body) = match route.as_str() {
+                    "/sky/v3/batch" => (200, b"not a strip".to_vec()),
+                    "/sky/v2/batch" => (404, Vec::new()),
+                    "/sky/v1/batch" => (200, served.clone()),
+                    _ => (200, b"ok".to_vec()),
+                };
+                routes.push(route);
+                stream
+                    .write_all(format!("HTTP/1.0 {code} X\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes())
+                    .unwrap();
+                stream.write_all(&body).unwrap();
+            }
+            routes
+        });
+        let config = Config { url, threads: 2, images: true, ..Config::default() };
+        let stats = Stats::default();
+        assert!(round(&config, &stats).unwrap());
+        assert_eq!(server.join().unwrap(), ["/sky/v3/batch", "/sky/v2/batch", "/sky/v1/batch", "/sky/v1/result"]);
+        assert!(stats.images_after.load(Ordering::Relaxed) > now());
+        assert_eq!(stats.batches.load(Ordering::Relaxed), 1);
     }
 }

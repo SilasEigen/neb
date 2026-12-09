@@ -62,7 +62,7 @@ sets another number. When the server has no batch, it asks again every minute.
 
 `neb-sky` reads what it needs from the archive itself. It asks for a batch of version 3 first (a strip of one CCD
 over a whole sector, 0.5 to 1.5 GB to download), then version 2 (light curve files of about 150 KB each), then
-version 1. `--sky-light` leaves out version 3 for a small connection. `watch --ahead-images N` cuts strips of the newest sectors of full-frame images, and
+version 1. `--sky-light` leaves out version 3 for a small connection. `watch --ahead-images N` cuts strips of the newest sectors of full-frame images, the two newest left out because the archive is still filling them. Once an hour it retires a waiting strip whose images the archive no longer lists as the strip names them, and
 `--audit-every H` makes the server read one agreed strip again every H hours (24 by default) and measure 8 of its
 stars, to check the photometry of the miners. `python batch_server.py ingest sky.db --strip SECTOR CAMERA CCD FIRST_ROW --limit N` cuts
 one strip for a test.

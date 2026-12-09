@@ -6,6 +6,12 @@ the software version: a node checks them, not the software version.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-09
+
+Same protocol, network, genesis and dataset file as 1.1.0, and the nodes and miners of 1.1.0 and 1.1.1 work together.
+No consensus rule changes, and the node code is the same as in 1.1.0. Node and pool operators on 1.1.0: no action is
+needed. Miners who want to run the search for moving objects need `neb-sky` or a miner of this release.
+
 - Sky search, version 4: a search for moving objects in the TESS full-frame images, by shift and stack
   (`spec/sky-search.md`, sections 25 to 28). The server cleans a stack of images once and turns it into integers,
   and the miner adds them along straight paths with integer arithmetic only. `neb-sky`, `neb-miner-cpu` and

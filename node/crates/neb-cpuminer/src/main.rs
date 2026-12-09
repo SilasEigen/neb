@@ -17,7 +17,8 @@
 //! `--sky URL` also runs the sky search (spec/sky-search.md) with batches of the server at `URL`
 //! (`http://host:port`), on one more thread or on `--sky-threads N`; `--sky-address ADDRESS` gives the server a NEB
 //! address. It reads the data it needs from NASA's public archive; `--sky-light` leaves out the batches made
-//! from full-frame images, hundreds of megabytes each. It is off unless asked for, and mining goes on when the server
+//! from full-frame images, hundreds of megabytes each, and `--sky-moving` also takes the stacks of images searched for
+//! moving objects. It is off unless asked for, and mining goes on when the server
 //! is away.
 //! Exit code: 0 after `q`, 1 when the node closes the connection or cannot be
 //! reached, 2 on a usage error.
@@ -34,7 +35,7 @@ fn usage() -> i32 {
     eprintln!(
         "usage: neb-miner-cpu --node HOST:PORT (--dataset FILE | --synthetic) [--threads N] [--engine ref|table|avx512|avx512-sparse|avx512-dense] [--plain]"
     );
-    eprintln!("       [--sky http://HOST:PORT [--sky-threads N] [--sky-address ADDRESS] [--sky-light]]");
+    eprintln!("       [--sky http://HOST:PORT [--sky-threads N] [--sky-address ADDRESS] [--sky-light] [--sky-moving]]");
     eprintln!("       neb-miner-cpu (--dataset FILE | --synthetic) --engine NAME --selftest");
     2
 }

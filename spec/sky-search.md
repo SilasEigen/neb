@@ -204,7 +204,8 @@ a pool.
 - `neb-sky`, the program of that crate, runs the search next to any miner and does not mine.
   `neb-sky --sky http://HOST:PORT` takes batches until it is stopped. `--sky-threads N` sets the search threads,
   `--sky-address ADDRESS` gives the server a NEB address, `--sky-device TEXT` names the cards or the processor, and
-  `--once` stops when the server has no batch left. `--sky-light` leaves out the batches made from full-frame images.
+  `--once` stops when the server has no batch left. `--sky-light` leaves out the batches made from full-frame images,
+  and `--sky-moving` takes the batches of version 4 (section 25).
 - `neb-miner-cpu` and `neb-miner-gpu` take the same `--sky` options and run the search inside the miner. The search
   stays off until you pass `--sky`. In both miners it runs on processor threads in this version.
 - `science/sky-search/batch_server.py`, `sift.py` and `sky_client.py`: the server, what it does with the entries,
@@ -447,3 +448,110 @@ play too, since the server never measures a whole strip itself.
 - `vectors/sky-search-images.txt` holds a strip over 2,100 small images that both references build from integers:
   three stars, two of them dimming every 389 and every 233 images, the first one again with its flux flipped, one
   image flagged and one pixel without a value. It gives the record of each star and the hash of the result file.
+
+## 25. Version 4: objects that move
+
+Versions 1 to 3 look for stars that dim. Version 4 is a second search on the same full-frame images, for objects
+that move: a distant body of the solar system crosses a few pixels a day and is too faint for any single image.
+The method is shift and stack. The server removes everything that does not move and hands out a stack of cleaned
+images. The miner adds the images along straight paths, one for each pair of speeds and each pixel, and an object
+adds up along its own path and nowhere else.
+
+The floating point happens once, on the server (section 28). What the miner runs is sums and one integer division
+per path, so every implementation returns the same bytes for the same batch.
+
+A batch of version 4 costs processor time and no download beyond the batch file itself. A miner takes these batches
+when it is started with `--sky-moving`.
+
+## 26. The batch file of version 4
+
+Integers are little endian. The file is at most 64 MiB.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | the ASCII characters `NEBS` |
+| 4 | 2 | version, 4 |
+| 6 | 2 | zero |
+| 8 | 2 | N, the images: 1 to 2,048 |
+| 10 | 2 | H, the rows of an image: 1 to 512 |
+| 12 | 2 | W, the columns of an image: 1 to 512 |
+| 14 | 2 | V, the speeds per axis: 1 to 255 |
+| 16 | 2 | V0, the index of speed zero, below V |
+| 18 | 2 | zero |
+| 20 | 4 | VMIN2, unsigned |
+| 24 | 4 | DMIN, unsigned |
+| 28 | 4 | zero |
+| 32 | 2 N V | SH, int16: the shift in pixels of image k for speed index i, at `k * V + i` |
+| | 2 N H W | A, int16: the signal of image k at row y and column x, at `(k * H + y) * W + x` |
+| | 2 N H W | WT, uint16: the weight of the same pixel, in the same order |
+
+A file with another length, a size out of range or a reserved field that is not zero is refused. The same table
+SH serves rows and columns: speed index i moves image k by `SH[k, i]` rows, speed index j by `SH[k, j]` columns.
+
+## 27. The paths and the result file of version 4
+
+A path is a pair of speed indexes, i for rows and j for columns, and a pixel (y, x) of the image. Along it:
+
+```
+n = sum over k of A[k, y + SH[k, i], x + SH[k, j]]
+d = sum over k of WT[k, y + SH[k, i], x + SH[k, j]]
+q = (n * n * 1024) div d, and 0 when d is 0
+```
+
+A term whose row or column falls outside the image counts for zero in both sums. With 2,048 images at most,
+`n * n * 1024` stays below 2^63.
+
+The score of the path is q when `n > 0`, `d >= DMIN` and `(i - V0)^2 + (j - V0)^2 >= VMIN2`. Otherwise it is 0. The
+second rule leaves out paths that spend too long outside the image. The third leaves out the speeds near zero,
+where what is left of a star would add up as well.
+
+The signed value of the path is q when `n >= 0` and -q when `n < 0`.
+
+For each pair (i, j) the result holds five signed 64-bit integers:
+
+1. the best score over all pixels;
+2. the pixel `y * W + x` of that score, the lowest one when several pixels have it (0 when the best score is 0);
+3. the entry `c div 4` of the signed values of the c pixels with `d >= DMIN`, sorted upward and counted from 0;
+4. the entry `c div 2` of the same values;
+5. the entry `3c div 4` of the same values.
+
+The last three are zero when c is 0.
+
+The result file is the header of section 8 with the version 4 and the count `V * V`, then the five integers of each
+pair in the order `i * V + j`: 44 + 40 V V bytes.
+
+The three quartiles let the server say how far a best score stands above the other paths of its pair of speeds.
+With r the signed square root, it ranks a pair by `(r(best) - r(q50)) / ((r(q75) - r(q25)) / 1.349)`.
+
+## 28. Server side, checks and transport of version 4
+
+The server makes a stack from a cutout of the full-frame images of one sector
+(`science/sky-search/moving_batch.py`). It removes the time patterns that all pixels share, averages the images into
+bins of three hours, takes from each pixel its median over the bins 1.5 to 3 days away, and measures the noise of
+each pixel and each bin. Each bin then goes through the matched filter of a point source: filtering each bin and
+adding along a path equals adding and then filtering, so the miner only adds. A is the filtered signal over variance
+and WT the filtered weight, each scaled to fill its type. `SH[k, i]` is the speed of index i times the time of bin k
+from the middle of the sector, rounded to a pixel. DMIN is half the median weight of a pixel summed over all bins.
+
+A cutout wider than a batch is cut into tiles that overlap, since an object near an edge leaves its tile.
+
+`GET /sky/v4/batch` answers 200 and a batch of version 4, or 204, and `POST /sky/v4/result` takes the result, with
+the query fields and the codes of section 10. A server without version 4 answers 404. A miner started with
+`--sky-moving` asks for version 4 first, then for the other versions in the order of section 24.
+
+Before a batch leaves, the server computes three pairs of speeds itself and keeps them: a result that differs on
+one of them is refused. For a few other pairs it adds up the path of the pixel the result names and compares the
+score. A batch is agreed when two miners return the same file. When two results differ, the server runs the whole
+batch itself.
+
+A strong path is a place to look, not a detection. What comes next is outside this document: the same object in
+another sector, then in the archives of other surveys.
+
+- `science/sky-search/moving_ref.py` is the Python reference of sections 26 and 27; `python moving_ref.py --check`
+  runs its self-check.
+- `node/crates/neb-sky` has the same in Rust (`moving`), on processor threads. `neb-sky` and both miners take
+  batches of version 4 when `--sky-moving` is given.
+- `vectors/sky-search-moving.txt` starts with the line `neb-sky-search-moving-vectors 1`. Each `batch` line holds a
+  batch file in hexadecimal, the entries of its result, and the BLAKE3 hash of its result file. The three batches
+  are noise with shifts that leave the image, an object on one path, and the largest values the format allows with
+  one pixel of zero weight.

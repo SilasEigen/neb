@@ -24,6 +24,9 @@ curves of each batch the server computes the entries itself and keeps them: a re
 those is refused. A batch is agreed when two miners return the same result file. Two different files make it
 disputed, and the server computes the right one. A miner is known by the NEB address it gives, or by its network
 address: one person can pose as two, so the entries the server computed itself are the check that counts.
+
+Batches of version 4, stacks of images searched for moving objects, come from `moving_batch.py --ingest DB CUBE`.
+`serve` hands them out and checks their results, and `settle` runs a disputed one itself.
 """
 import argparse
 import hashlib
@@ -46,6 +49,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tess-faint"))
 import archive as A  # noqa: E402
 import images as I  # noqa: E402
+import moving_ref as M  # noqa: E402
 import sky_ref as S  # noqa: E402
 
 SCHEMA = """
@@ -78,7 +82,7 @@ TEXT = 64  # longest value of a text field
 MOST_RESULTS = 4  # results kept for one batch
 MOST_REFUSALS = 5  # refusals in a day before a miner is turned away
 PER_MINUTE = 30  # requests of one network address
-MOST_BYTES = 44 + I.MOST_STARS * (A.HEAD.size + 1024 + S.KEEP * 16)  # longest result file read, of any version
+MOST_BYTES = max(44 + I.MOST_STARS * (A.HEAD.size + 1024 + S.KEEP * 16), 44 + 40 * M.MAX_SPEEDS**2)  # longest result file read, of any version
 
 
 def db(path, create=False):
@@ -139,6 +143,23 @@ def cut_list(con, keys, rng, get=None):
                     (h, idx, re.search(r"gaiaid-(\d+)", key).group(1), int(flipped), known.get(idx), int(re.search(r"/s(\d{4})/", key).group(1)), key))
     con.commit()
     print("batch %s: %d keys, version 2" % (h[:12], len(items)), flush=True)
+    return h
+
+
+def cut_moving(con, raw, about, rng):
+    """one batch of version 4 from its file (moving_batch.py): the server computes KNOWN pairs of speeds itself and
+    keeps them, and a result that differs on one of them is refused. `about` is what reads the result later: where
+    the stack is in the sky and the step between two speeds. sift.py has nothing to do with these batches."""
+    h = S.blake3(raw).hex()
+    stack = M.read_batch(raw)
+    pairs = stack[2].shape[1] ** 2
+    con.execute("insert into batch (hash, raw, made, version, sifted) values (?, ?, ?, 4, 1)", (h, raw, time.time()))
+    for p in rng.choice(pairs, min(KNOWN, pairs), replace=False).tolist():
+        con.execute("insert into curve (batch, idx, known) values (?, ?, ?)",
+                    (h, p, S.struct.pack("<5q", *M.pair(*stack, *divmod(p, stack[2].shape[1])))))
+    con.execute("insert or replace into state values (?, ?)", ("moving:" + h, json.dumps(about)))
+    con.commit()
+    print("batch %s: %d images of %d x %d pixels, %d pairs of speeds, version 4" % (h[:12], *stack[0].shape, pairs), flush=True)
     return h
 
 
@@ -389,8 +410,34 @@ def check_strip(con, batch, raw, body):
     return ""
 
 
+def check_moving(con, batch, raw, body):
+    """why a result of version 4 is refused, or '': the pairs of speeds the server computed must match, and for a
+    few others the pixel the result names must have the score it gives"""
+    stack = M.read_batch(raw)
+    V = stack[2].shape[1]
+    try:
+        named, rows = M.read_result(body)
+    except (ValueError, S.struct.error):
+        return "not a result file"
+    if named.hex() != batch or len(rows) != V * V:
+        return "not the result of this batch"
+    for idx, known in con.execute("select idx, known from curve where batch = ? and known is not null", (batch,)):
+        if rows[idx].tobytes() != known:
+            return "wrong entries"
+    if (rows[:, 0] < 0).any() or (rows[:, 2] > rows[:, 3]).any() or (rows[:, 3] > rows[:, 4]).any():
+        return "wrong entries"
+    for _ in range(SPOT):
+        p = random.randrange(V * V)
+        best, pixel = int(rows[p, 0]), int(rows[p, 1])
+        if not 0 <= pixel < stack[0][0].size or M.path_score(*stack, *divmod(p, V), pixel) != best:
+            return "wrong score"
+    return ""
+
+
 def check(con, batch, raw, body):
     """why a result file is refused, or '' """
+    if raw[4:6] == bytes([M.VERSION, 0]):
+        return check_moving(con, batch, raw, body)
     if raw[4:6] == bytes([A.LIST_VERSION, 0]):
         return check_list(con, batch, raw, body)
     if raw[4:6] == bytes([I.VERSION, 0]):
@@ -450,8 +497,9 @@ def settle(a, con=None):
 
 
 def compute(raw, version):
-    """the right result of a batch: version 2 reads every file of the batch, version 3 every strip of its images"""
-    return A.run_list(raw) if version == 2 else I.run_strip(raw) if version == 3 else S.run(raw)
+    """the right result of a batch: version 2 reads every file of the batch, version 3 every strip of its images,
+    version 4 every pair of speeds of its stack"""
+    return A.run_list(raw) if version == 2 else I.run_strip(raw) if version == 3 else M.run(raw) if version == 4 else S.run(raw)
 
 
 AUDIT_STARS = 8  # stars of a strip the audit measures again: the whole strip would take hours and gigabytes of memory here
@@ -497,7 +545,8 @@ def counts(con):
             "searched": one("select count(*) from curve c join batch b on b.hash = c.batch where b.state = 'agreed' and c.flipped = 0 and " + SEARCHED),
             "open": {"v1": one("select count(*) from batch where state = 'open' and coalesce(version, 1) = 1"),
                      "v2": one("select count(*) from batch where state = 'open' and version = 2"),
-                     "v3": one("select count(*) from batch where state = 'open' and version = 3")},
+                     "v3": one("select count(*) from batch where state = 'open' and version = 3"),
+                     "v4": one("select count(*) from batch where state = 'open' and version = 4")},
             "results": one("select count(*) from result"), "miners": one("select count(distinct miner) from result where miner != 'server'"),
             "refused": one("select count(*) from refused")}
 
@@ -552,7 +601,7 @@ class Handler(BaseHTTPRequestHandler):
                     import sift
                     Handler.feed = (time.time(), json.dumps(sift.feed(con) | {"server": counts(con)}, separators=(",", ":")).encode())
                 return self.reply(200, Handler.feed[1], "application/json")
-            if route not in ("/sky/v1/batch", "/sky/v2/batch", "/sky/v3/batch"):
+            if route not in ("/sky/v1/batch", "/sky/v2/batch", "/sky/v3/batch", "/sky/v4/batch"):
                 return self.reply(404)
             version = int(route[6])
             _, miner, net = self.who()
@@ -565,7 +614,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, row[0]) if row else self.reply(204)
 
     def do_POST(self):
-        if urlparse(self.path).path not in ("/sky/v1/result", "/sky/v2/result", "/sky/v3/result"):
+        if urlparse(self.path).path not in ("/sky/v1/result", "/sky/v2/result", "/sky/v3/result", "/sky/v4/result"):
             return self.reply(404)
         size = int(self.headers.get("content-length") or 0) if (self.headers.get("content-length") or "0").isdigit() else 0
         if not 44 <= size <= MOST_BYTES:

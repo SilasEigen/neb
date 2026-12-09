@@ -30,6 +30,7 @@ pub mod archive;
 pub mod client;
 pub mod fits;
 pub mod images;
+pub mod moving;
 
 const VERSION: u16 = 1;
 

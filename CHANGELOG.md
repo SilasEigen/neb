@@ -6,9 +6,13 @@ the software version: a node checks them, not the software version.
 
 ## [Unreleased]
 
-- `science/sky-search`: prototype of a search for moving objects in the TESS full-frame images, by shift and stack.
-  `moving_batch.py` cleans a stack of images once on the server and turns it into integers, and `moving_ref.py`
-  adds them along straight paths with integer arithmetic only. It is not in the specification and no miner runs it.
+- Sky search, version 4: a search for moving objects in the TESS full-frame images, by shift and stack
+  (`spec/sky-search.md`, sections 25 to 28). The server cleans a stack of images once and turns it into integers,
+  and the miner adds them along straight paths with integer arithmetic only. `neb-sky`, `neb-miner-cpu` and
+  `neb-miner-gpu` take these batches with `--sky-moving`, on processor threads. Without that flag they run as before.
+  `science/sky-search/moving_ref.py` is the Python reference, `vectors/sky-search-moving.txt` holds the vectors,
+  and `moving_batch.py --ingest` cuts a cutout into batches for `batch_server.py`. It changes nothing in the
+  consensus rules.
 
 ## [1.1.0] - 2026-12-04
 

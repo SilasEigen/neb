@@ -107,6 +107,11 @@ MAST archive and the miner downloads and prepares them itself. The preparation i
 Python reference. A miner that only implements version 1 keeps getting batches of version 1. In version 3 (sections 20 to 24) the batch is a strip of rows of the full-frame
 images of one CCD, and the miner measures each star in every image to make the light curves itself. `science/sky-search/images.py` and `vectors/sky-search-images.txt` are its reference and vectors.
 
+Version 4 (sections 25 to 28) is a second search, for objects that move across the same images. The batch is a
+stack of images the server cleaned, and the miner adds them along straight paths: sums and one integer division per
+path. `science/sky-search/moving_ref.py` and `vectors/sky-search-moving.txt` are its reference and vectors. A miner
+asks for these batches when its user turns them on.
+
 ## Links
 
 - Code: https://github.com/SilasEigen/neb

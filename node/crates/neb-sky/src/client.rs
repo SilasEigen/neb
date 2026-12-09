@@ -32,6 +32,9 @@ pub struct Config {
     /// Take batches of version 3: strips of full-frame images, hundreds of megabytes to download each. On unless
     /// `--sky-light` is given.
     pub images: bool,
+    /// Take batches of version 4: stacks of images searched for moving objects, minutes of every search thread
+    /// each. Off unless `--sky-moving` is given.
+    pub moving: bool,
 }
 
 /// Counters of a running worker.
@@ -279,6 +282,13 @@ impl images::Source for Archive {
 /// When a request fails, or a file of the archive could not be read: no result is sent then. A result the server
 /// refuses is counted, not an error.
 pub fn round(config: &Config, stats: &Stats) -> Result<bool, Error> {
+    if config.moving {
+        let (status, raw) = request(config, "GET", "/sky/v4/batch", &[])?;
+        if status == 200 {
+            let result = crate::moving::run(&raw, config.threads).map_err(|_| Error::Reply)?;
+            return post(config, stats, "/sky/v4/result", &result);
+        }
+    }
     if config.images {
         let (status, raw) = request(config, "GET", "/sky/v3/batch", &[])?;
         if status == 200 {
@@ -313,7 +323,11 @@ fn post(config: &Config, stats: &Stats, route: &str, result: &[u8]) -> Result<bo
     let (status, _) = request(config, "POST", route, result)?;
     if status == 200 {
         stats.batches.fetch_add(1, Ordering::Relaxed);
-        let count = result.get(40..44).map_or(0, |c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+        // a result of version 4 counts pairs of speeds there, not light curves
+        let count = result
+            .get(40..44)
+            .filter(|_| route != "/sky/v4/result")
+            .map_or(0, |c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
         stats.curves.fetch_add(u64::from(count), Ordering::Relaxed);
     } else if status != 409 {
         stats.refused.fetch_add(1, Ordering::Relaxed); // 409: the batch was settled while this miner searched it
@@ -352,14 +366,17 @@ pub struct Options {
     address: String,
     device: Option<String>,
     light: bool,
+    moving: bool,
 }
 
 impl Options {
     /// Takes one option without a value: `true` for `--sky-light`, which leaves out the batches of version 3 (strips
-    /// of full-frame images, hundreds of megabytes each) for a small connection.
+    /// of full-frame images, hundreds of megabytes each) for a small connection, and for `--sky-moving`, which takes
+    /// the batches of version 4 (stacks of images searched for moving objects).
     pub fn take_flag(&mut self, flag: &str) -> bool {
         self.light |= flag == "--sky-light";
-        flag == "--sky-light"
+        self.moving |= flag == "--sky-moving";
+        matches!(flag, "--sky-light" | "--sky-moving")
     }
 
     /// Takes one option and its value: `true` when it is a valid option of the sky search.
@@ -392,6 +409,7 @@ impl Options {
             address: self.address,
             threads: if self.threads > 0 { self.threads } else { threads.max(1) },
             images: !self.light,
+            moving: self.moving,
         }))
     }
 
@@ -433,7 +451,9 @@ mod tests {
         let c = o.clone().config("neb-sky 1", "x86_64", 3).unwrap().unwrap();
         assert_eq!((c.threads, c.device.as_str(), c.images), (5, "card 1", true));
         assert!(!o.take_flag("--sky-images") && o.take_flag("--sky-light"));
-        assert!(!o.config("neb-sky 1", "x86_64", 3).unwrap().unwrap().images, "--sky-light leaves the images out");
+        let c = o.clone().config("neb-sky 1", "x86_64", 3).unwrap().unwrap();
+        assert!(!c.images && !c.moving, "--sky-light leaves the images out, and the stacks stay off");
+        assert!(o.take_flag("--sky-moving") && o.config("neb-sky 1", "x86_64", 3).unwrap().unwrap().moving);
         let mut bad = Options::default();
         assert!(bad.take("--sky", "https://sky.example"));
         assert!(bad.config("s", "d", 1).is_err());

@@ -111,11 +111,13 @@ PENDING = "flipped = 0 and detected = 1 and verdict = '' and mes >= %s and abs(p
 TRIES = 3  # times the cutout of a signal is asked for before the signal is given up
 
 
-def detect_new(con, after=None):
-    """the detection tests on every light curve of the agreed batches that were not sifted yet; `after()` is called each
-    time a batch is done, so a long line of batches does not stop the caller from doing its other work. No network."""
+def detect_new(con, after=None, limit=-1):
+    """the detection tests on every light curve of the agreed batches that were not sifted yet, `limit` batches at
+    most; `after()` is called each time a batch is done, so a long line of batches does not stop the caller from
+    doing its other work. Returns how many batches it sifted. No network."""
     # a batch of version 2 is read in the form of version 1 that batch_server.flatten wrote when it was agreed
-    for batch, raw, answer, flat in con.execute("select hash, coalesce(flat, raw), answer, flat_result from batch where state = 'agreed' and sifted = 0").fetchall():
+    todo = con.execute("select hash, coalesce(flat, raw), answer, flat_result from batch where state = 'agreed' and sifted = 0 limit ?", (limit,)).fetchall()
+    for batch, raw, answer, flat in todo:
         body = flat or con.execute("select raw from result where batch = ? and hash = ? limit 1", (batch, answer)).fetchone()[0]
         curves, rows = S.read_batch(raw), S.read_result(body)[1]
         stars = con.execute("select idx, gaia, flipped, sector, start, scale from curve where batch = ? and coalesce(status, 0) = 0", (batch,)).fetchall()
@@ -132,6 +134,7 @@ def detect_new(con, after=None):
         print("batch %s sifted" % batch[:12], flush=True)
         if after:
             after()
+    return len(todo)
 
 
 def pixels(con, every=60.0, limit=None):
@@ -345,8 +348,9 @@ def check():
     # a batch counts when two miners agree and the server has sorted it, on the day of its last result: before that it waits
     assert [d["stars"] for d in act["days"]] == [0] * 14, [d["stars"] for d in act["days"]]
     done = []
-    detect_new(con, lambda: done.append(1))
-    assert len(done) == 2, done
+    assert detect_new(con, lambda: done.append(1), 1) == 1 and len(done) == 1, done  # one batch for a caller with other work
+    assert detect_new(con, lambda: done.append(1)) == 1 and len(done) == 2, done
+    assert detect_new(con) == 0
     assert [d["stars"] for d in feed(con, now)["activity"]["days"]] == [0] * 12 + [3, 6]
     print("ok: queue order, retries, skips and activity")
 

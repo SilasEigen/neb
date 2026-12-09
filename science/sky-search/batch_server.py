@@ -327,7 +327,7 @@ def watch(a):
 
     # `position` is where the reading has got to, `cursor:` in the database where it can start again: the light
     # curves read since the last batch are in memory only, so the cursor moves when a batch is cut
-    todo, position, next_look, last_pixel, last_feed, last_audit, strips_left, last_stale = [], {}, 0.0, 0.0, 0.0, time.time(), True, 0.0
+    todo, position, next_look, last_pixel, last_feed, last_audit, strips_left, last_stale, idle, last_sift = [], {}, 0.0, 0.0, 0.0, time.time(), True, 0.0, True, 0.0
 
     def write_feed():  # the file the page of the site reads, replaced in one step, at most once a minute
         nonlocal last_feed
@@ -340,7 +340,13 @@ def watch(a):
     while True:
         write_feed()
         settle(a, con)
-        sift.detect_new(con, write_feed)  # miners can agree on batches faster than they are sorted: the page must not wait for the last one
+        open1, open2 = (con.execute("select count(*) from batch where state = 'open' and coalesce(version, 1) = ?", (v,)).fetchone()[0] for v in (1, 2))
+        # sorting a batch takes minutes: miners get their batches first, and a batch is sorted when they have a line of
+        # them ahead, when there was nothing to cut, or when none was sorted for 15 minutes
+        if idle or open2 >= a.ahead or time.time() - last_sift >= 900:
+            sift.detect_new(con, write_feed, 1)
+            last_sift = time.time()
+        idle = True
         if time.time() - last_pixel >= a.pixel_every and sift.pixels(con, a.pixel_every, 1):
             last_pixel = time.time()
         if time.time() - last_stale >= 3600:  # the archive can change under a strip that waits
@@ -360,7 +366,6 @@ def watch(a):
             except (OSError, ValueError) as e:
                 print("audit skipped: %s" % str(e)[:80], flush=True)
             last_audit = time.time()
-        open1, open2 = (con.execute("select count(*) from batch where state = 'open' and coalesce(version, 1) = ?", (v,)).fetchone()[0] for v in (1, 2))
         if open1 >= a.ahead and open2 >= a.ahead:
             time.sleep(30)
             continue
@@ -380,6 +385,7 @@ def watch(a):
             todo.pop(0)
             print("sector %s read to the end" % sector[-6:-1], flush=True)
             continue
+        idle = False
         if open2 < a.ahead:  # a batch of keys: the server reads no file here but the few it checks
             new = fresh(con, keys)
             if new:

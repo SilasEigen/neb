@@ -315,7 +315,7 @@ def watch(a):
         nonlocal last_feed
         if a.feed and time.time() - last_feed >= 60:
             with open(a.feed + ".part", "w") as f:
-                json.dump(sift.feed(con) | {"server": counts(con)}, f, separators=(",", ":"))
+                json.dump(feed(con), f, separators=(",", ":"))
             os.replace(a.feed + ".part", a.feed)
             last_feed = time.time()
 
@@ -551,6 +551,29 @@ def counts(con):
             "refused": one("select count(*) from refused")}
 
 
+def moving(con, least=7.0, most=200):
+    """the search for moving objects as the page of the site shows it: how far the reading of the archive has got,
+    the stacks, and the strongest path of each agreed stack when it stands `least` sigmas or more above the other
+    paths of its stack. Such a path is a candidate and nothing more: it has not been seen a second time."""
+    one = lambda q: con.execute(q).fetchone()[0]  # noqa: E731
+    state = lambda k: json.loads((con.execute("select value from state where key = ?", (k,)).fetchone() or ["null"])[0])  # noqa: E731
+    stacks = [json.loads(v) for (v,) in con.execute("select value from state where key like 'moving:%'")]
+    best = sorted(([*a["found"][0], a["name"]] for a in stacks if a.get("found") and a["found"][0][0] >= least), key=lambda c: -c[0])
+    now = state("moving-band") or state("moving-field")
+    return {"stacks": one("select count(*) from batch where version = 4"),
+            "agreed": one("select count(*) from batch where version = 4 and state = 'agreed'"),
+            "waiting": one("select count(*) from batch where version = 4 and state = 'open'"),
+            "fields_left": len(state("moving-plan") or []) + bool(state("moving-field")),
+            "field": "sector %d, camera %d, CCD %d" % (now["sector"], now["camera"], now["ccd"]) if now else "",
+            "least": least, "candidates": best[:most]}
+
+
+def feed(con):
+    """the file the page of the site reads"""
+    import sift
+    return sift.feed(con) | {"server": counts(con), "moving": moving(con)}
+
+
 class Handler(BaseHTTPRequestHandler):
     path_db, behind_proxy = "", False
     server_version, timeout = "neb-sky/1", 20
@@ -599,8 +622,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, json.dumps(counts(con)).encode(), "application/json")
             if route == "/sky/v1/signals":
                 if time.time() - Handler.feed[0] > 30:
-                    import sift
-                    Handler.feed = (time.time(), json.dumps(sift.feed(con) | {"server": counts(con)}, separators=(",", ":")).encode())
+                    Handler.feed = (time.time(), json.dumps(feed(con), separators=(",", ":")).encode())
                 return self.reply(200, Handler.feed[1], "application/json")
             if route not in ("/sky/v1/batch", "/sky/v2/batch", "/sky/v3/batch", "/sky/v4/batch"):
                 return self.reply(404)

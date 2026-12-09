@@ -312,6 +312,9 @@ def check():
         assert B.keep_found(con) == 1 and B.keep_found(con) == 0
         assert con.execute("select length(raw), state from batch").fetchone() == (0, "agreed")
         assert "found" in json.loads(con.execute("select value from state where key = ?", ("moving:" + rows[0][0],)).fetchone()[0])
+        m = batch_server.moving(con, least=-1e9)  # what the page of the site reads
+        assert (m["stacks"], m["agreed"], m["waiting"], m["fields_left"], len(m["candidates"])) == (1, 1, 0, 0, 1), m
+        assert m["candidates"][0][5] == about["name"] and batch_server.moving(con, least=1e9)["candidates"] == []
         con.close()
     print("moving_feed: self-check ok")
 

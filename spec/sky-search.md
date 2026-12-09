@@ -171,7 +171,7 @@ runs it for the strongest first, at a pace the operator sets (`science/sky-searc
 | `GET /sky/v1/batch` | 200 and a batch file, or 204 when there is no batch for this miner |
 | `POST /sky/v1/result`, the result file as the body | 200 when the result is taken |
 | `GET /sky/v1/status` | 200 and the counters of the server, in JSON |
-| `GET /sky/v1/signals` | 200 and the counts of each step with the signals the pixel test decided, in JSON |
+| `GET /sky/v1/signals` | 200 and the counts of each step with the signals the pixel test decided, in JSON; under `moving`, the counts of the stacks and the strongest path of each agreed stack at 7 sigmas or more, a candidate |
 
 A refused request gets one of these codes:
 

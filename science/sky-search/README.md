@@ -24,6 +24,7 @@ on the server's network. The server checks the results and runs the tests that s
 | `make_vectors.py` | writes `vectors/sky-search.txt` |
 | `moving_ref.py` | version 4: the reference of the search for moving objects in a stack of images, integers only |
 | `moving_batch.py` | version 4, server side: a cutout of the full-frame images cleaned once, cut into tiles and turned into integers |
+| `moving_feed.py` | version 4, server side: reads the images of a camera CCD from the archive, band after band, and keeps the queue of stacks filled |
 
 The Rust side is the crate `node/crates/neb-sky`: the same job, and the client that `neb-miner-cpu` and
 `neb-miner-gpu` start with `--sky`.
@@ -170,6 +171,19 @@ python moving_batch.py --found sky.db
 cleans it, cuts it into tiles of 256 pixels that overlap by 64 and puts one batch per tile in the database of the
 server. Miners take these batches when they are started with `--sky-moving`. `--found` lists the strongest paths of
 the batches two miners agreed on, in pixels of the cutout.
+
+```
+python moving_feed.py watch sky.db DIR --every 6
+python moving_feed.py plan sky.db
+```
+
+`watch` needs no file: it reads the full-frame images from the archive, 256 rows of a camera CCD at a time (2 to 3 GB
+for a sector of the first 26), averages them into bins of three hours in `DIR`, and cuts a tile into a stack each time
+fewer than `--ahead` stacks wait for miners. `--every` is the hours between two bands, which sets what the server
+downloads in a day. It takes the CCDs whose center is 36 degrees or more from the ecliptic, where the searches made
+so far in these images did not look, and starts with the ones nearest the plane of the Milky Way; `plan` prints
+them in that order. It runs next to `batch_server.py watch`, on the same database. When two miners agree on a stack
+its strongest paths are kept and the stack is dropped.
 
 ```
 python moving_batch.py CUBE.npz BATCH --inject 120,30,-2.0,1.2,2

@@ -526,14 +526,17 @@ With r the signed square root, it ranks a pair by `(r(best) - r(q50)) / ((r(q75)
 ## 28. Server side, checks and transport of version 4
 
 The server makes a stack from a cutout of the full-frame images of one sector
-(`science/sky-search/moving_batch.py`). It removes the time patterns that all pixels share, averages the images into
-bins of three hours, takes from each pixel its median over the bins 1.5 to 3 days away, and measures the noise of
-each pixel and each bin. Each bin then goes through the matched filter of a point source: filtering each bin and
+(`science/sky-search/moving_batch.py`). It averages the images into bins of three hours, removes from the bins the
+time patterns that all pixels share, takes from each pixel its median over the bins 1.5 to 3 days away, and measures
+the noise of each pixel and each bin. Each bin then goes through the matched filter of a point source: filtering each bin and
 adding along a path equals adding and then filtering, so the miner only adds. A is the filtered signal over variance
 and WT the filtered weight, each scaled to fill its type. `SH[k, i]` is the speed of index i times the time of bin k
 from the middle of the sector, rounded to a pixel. DMIN is half the median weight of a pixel summed over all bins.
 
 A cutout wider than a batch is cut into tiles that overlap, since an object near an edge leaves its tile.
+`science/sky-search/moving_feed.py` reads the images of a camera CCD from the archive itself, 256 rows at a time, and
+cuts each band of rows into tiles of 256 pixels that overlap by 64. It takes the CCDs whose center is 36 degrees or
+more from the ecliptic, the nearest to the plane of the Milky Way first.
 
 `GET /sky/v4/batch` answers 200 and a batch of version 4, or 204, and `POST /sky/v4/result` takes the result, with
 the query fields and the codes of section 10. A server without version 4 answers 404. A miner started with
@@ -541,8 +544,9 @@ the query fields and the codes of section 10. A server without version 4 answers
 
 Before a batch leaves, the server computes three pairs of speeds itself and keeps them: a result that differs on
 one of them is refused. For a few other pairs it adds up the path of the pixel the result names and compares the
-score. A batch is agreed when two miners return the same file. When two results differ, the server runs the whole
-batch itself.
+score. A batch is agreed when two miners return the same file. When two results differ, both are dropped and the
+batch is handed out again. The server sends one batch of version 4 at a time and answers 204 to a miner that asks
+meanwhile. Once a batch is agreed the server keeps its strongest paths and drops the file.
 
 A strong path is a place to look, not a detection. What comes next is outside this document: the same object in
 another sector, then in the archives of other surveys.

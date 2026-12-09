@@ -4,7 +4,7 @@ integers (moving_ref.py).
 
     python moving_batch.py CUBE BATCH [--inject X,Y,VX,VY,FLUX] [--modes 10] [--vmax 6] [--vmin 1] [--step 0.05]
     python moving_batch.py --ingest DB CUBE [--name TEXT] [--tile 256] [--overlap 64] [the options above]
-    python moving_batch.py --found DB               the strongest paths of the agreed batches of a server
+    python moving_batch.py --found DB               the strongest paths the miners of a server agreed on
     python moving_batch.py --rank BATCH RESULT [--step 0.05]     the same for one batch file and its result file
     python moving_batch.py --check                  the self-check
 
@@ -15,10 +15,13 @@ images before anything else: the test of the search is that such an object comes
 batch_server.py; `--name` says which cutout it is. An object near the edge of a tile leaves it, so the next tile
 starts `--overlap` pixels before the end of this one.
 
+moving_feed.py does the same without a file: it reads the images of a camera CCD from the archive, band of rows
+after band, and keeps the queue of a server filled.
+
 The steps:
-1. the strongest time patterns shared by all pixels are removed (`--modes`): the pointing jitter moves every star
-   at once, a faint moving dot does not follow it
-2. the images are averaged into bins of three hours, short enough that the fastest path moves under one pixel
+1. the images are averaged into bins of three hours, short enough that the fastest path moves under one pixel
+2. the strongest time patterns shared by all pixels are removed from the bins (`--modes`): the pointing jitter moves
+   every star at once, a faint moving dot does not follow it
 3. each pixel loses its median over the bins 1.5 to 3 days away: the stars and anything fixed
 4. the noise of each pixel and each bin gives the weights, and values beyond 5 sigma are clipped
 5. each bin goes through the matched filter of a point source. Filtering each bin and then adding along a path
@@ -59,24 +62,30 @@ def smooth(a, g):
     return a
 
 
-def clean(cube, time, modes):
-    """(signal over variance, weight, time of each bin): steps 1 to 5"""
-    T, H, Wd = cube.shape
+def bins(cube, time):
+    """(mean image, mean time) of each bin of three hours that holds two images or more: step 1"""
+    idx = np.floor((time - time[0]) / BIN).astype(int)
+    keep = [k for k in np.unique(idx) if (idx == k).sum() >= 2]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # the mean of a pixel with no data
+        return np.stack([np.nanmean(cube[idx == k], 0) for k in keep]), np.array([time[idx == k].mean() for k in keep])
+
+
+def clean(b, bt, modes):
+    """(signal over variance, weight, time of each bin) of the bins of a stack: steps 2 to 5"""
+    N, H, Wd = b.shape
+    b = b.astype(np.float64)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # medians and means of pixels with no data
         if modes:
-            X = cube.reshape(T, -1).astype(np.float64)
+            X = b.reshape(N, -1)
             gap = ~np.isfinite(X)
             X = X - np.nanmedian(X, 0)
             X[gap] = 0
-            U = np.linalg.svd(X, full_matrices=False)[0][:, :modes]
+            U = np.linalg.eigh(X @ X.T)[1][:, -modes:]  # the time patterns: the last eigenvectors are the strongest
             X -= U @ (U.T @ X)
             X[gap] = np.nan
-            cube = X.reshape(T, H, Wd)
-        idx = np.floor((time - time[0]) / BIN).astype(int)
-        keep = [k for k in np.unique(idx) if (idx == k).sum() >= 2]
-        bt = np.array([time[idx == k].mean() for k in keep])
-        b = np.stack([np.nanmean(cube[idx == k], 0) for k in keep])
+            b = X.reshape(N, H, Wd)
         b -= np.nanmedian(b, axis=(1, 2), keepdims=True)
         r = np.empty_like(b)
         for k in range(len(bt)):
@@ -112,7 +121,7 @@ def pack(num, den, bt, middle, vmax=6.0, vmin=1.0, step=0.05):
 
 def make(cube, time, modes=10, **speeds):
     """the batch file of a whole cutout"""
-    return pack(*clean(cube, time, modes), 0.5 * (time[0] + time[-1]), **speeds)
+    return pack(*clean(*bins(cube, time), modes), 0.5 * (time[0] + time[-1]), **speeds)
 
 
 def tiles(shape, tile, overlap):
@@ -126,24 +135,44 @@ def ingest(db, cube, time, name, tile, overlap, modes, **speeds):
     """one batch of version 4 per tile of a cutout, in the database of a batch server"""
     import batch_server
     con = batch_server.db(db, True)
-    num, den, bt = clean(cube, time, modes)
+    num, den, bt = clean(*bins(cube, time), modes)
     rng = np.random.default_rng()
     for y, x in tiles(num.shape[1:], tile, overlap):
         raw = pack(num[:, y:y + tile, x:x + tile], den[:, y:y + tile, x:x + tile], bt, 0.5 * (time[0] + time[-1]), **speeds)
         batch_server.cut_moving(con, raw, {"name": name, "row": y, "column": x, "step": speeds["step"]}, rng)
 
 
-def found(db, top):
-    """prints the strongest paths of every agreed batch of version 4, in pixels of the whole cutout"""
-    import batch_server
-    con = batch_server.db(db, True)
-    rows = con.execute("""select b.hash, b.raw, r.raw from batch b join result r on r.batch = b.hash and r.hash = b.answer
-                          where b.version = 4 and b.state = 'agreed' group by b.hash order by b.made""").fetchall()
+def keep_found(con, top=8, most=4):
+    """reads the strongest paths of a few agreed batches of version 4 into the record of each batch, in pixels of
+    the CCD or the cutout, then drops the files of the batch and of its results: a stack is tens of megabytes and
+    the paths are all that is read later. Returns how many batches it read."""
+    rows = con.execute("""select b.hash, b.raw, (select r.raw from result r where r.batch = b.hash and r.hash = b.answer limit 1)
+                          from batch b where b.version = 4 and b.state = 'agreed' and length(b.raw) > 0 limit ?""", (most,)).fetchall()
     for h, raw, body in rows:
         about = json.loads(con.execute("select value from state where key = ?", ("moving:" + h,)).fetchone()[0])
-        print("%s  %s, tile at row %d, column %d" % (h[:12], about["name"], about["row"], about["column"]))
-        show(rank_file(raw, body, about["step"], top), about["column"], about["row"])
-    print("%d agreed batch(es) of version 4" % len(rows))
+        about["found"] = [[round(sig, 2), vx, vy, x + about["column"], y + about["row"]] for sig, vx, vy, x, y in rank_file(raw, body, about["step"], top)]
+        con.execute("insert or replace into state values (?, ?)", ("moving:" + h, json.dumps(about)))
+        con.execute("update batch set raw = x'' where hash = ?", (h,))
+        con.execute("update result set raw = x'' where batch = ?", (h,))
+        con.commit()
+    return len(rows)
+
+
+def found(db, top):
+    """prints the strongest paths the miners agreed on, the best first, in pixels of the CCD or the cutout"""
+    import batch_server
+    con = batch_server.db(db, True)
+    while keep_found(con):
+        pass
+    paths = []
+    for (value,) in con.execute("select value from state where key like 'moving:%'"):
+        about = json.loads(value)
+        paths += [(p, about["name"]) for p in about.get("found", [])]
+    paths.sort(key=lambda p: -p[0][0])
+    print("sigmas     vx     vy     x     y  field")
+    for (sig, vx, vy, x, y), name in paths[:top]:
+        print("%6.1f %6.2f %6.2f %5d %5d  %s" % (sig, vx, vy, x, y, name))
+    print("%d agreed batch(es) of version 4" % con.execute("select count(*) from batch where version = 4 and state = 'agreed'").fetchone()[0])
 
 
 def rank_file(raw, body, step, top=8):
@@ -207,7 +236,7 @@ if __name__ == "__main__":
     ap.add_argument("--name", default="")
     ap.add_argument("--tile", type=int, default=256)
     ap.add_argument("--overlap", type=int, default=64)
-    ap.add_argument("--top", type=int, default=8)
+    ap.add_argument("--top", type=int, default=20)
     ap.add_argument("--inject", action="append", default=[])
     ap.add_argument("--modes", type=int, default=10)
     ap.add_argument("--vmax", type=float, default=6.0)
@@ -221,7 +250,7 @@ if __name__ == "__main__":
         found(a.found, a.top)
     elif a.rank and len(a.files) == 2:
         with open(a.files[0], "rb") as f, open(a.files[1], "rb") as g:
-            show(rank_file(f.read(), g.read(), a.step, a.top))
+            show(rank_file(f.read(), g.read(), a.step, min(a.top, 8)))
     elif len(a.files) == 1 + (not a.ingest):
         z = np.load(a.files[0])
         cube, time = z["cube"].astype(np.float64), z["time"]

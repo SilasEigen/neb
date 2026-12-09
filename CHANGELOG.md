@@ -6,6 +6,12 @@ the software version: a node checks them, not the software version.
 
 ## [Unreleased]
 
+- Sky search server, version 4: `science/sky-search/moving_feed.py` reads the full-frame images of a camera CCD from
+  the archive and keeps the queue of stacks filled by itself, for the fields 36 degrees or more from the ecliptic. The
+  server hands out one stack at a time, hands a disputed stack out again, and keeps the strongest paths of an agreed
+  stack in place of its file. The images are averaged into bins before the shared time patterns are removed. Nothing
+  changes for a miner.
+
 ## [1.1.1] - 2026-12-09
 
 Same protocol, network, genesis and dataset file as 1.1.0, and the nodes and miners of 1.1.0 and 1.1.1 work together.

@@ -478,7 +478,7 @@ def settle(a, con=None):
     """computes the result of each disputed batch and drops the results that differ from it"""
     con = con or db(a.db, True)
     for batch, raw, version in con.execute("select hash, raw, version from batch where state = 'disputed'").fetchall():
-        if version == 3:  # two miners differ on a strip: it goes back in play rather than be measured here
+        if version in (3, 4):  # two miners differ on a strip or a stack: it goes back in play rather than be computed here
             reopen(con, batch)
             con.commit()
             print("batch %s reopened after a dispute" % batch[:12], flush=True)
@@ -506,14 +506,14 @@ AUDIT_STARS = 8  # stars of a strip the audit measures again: the whole strip wo
 
 
 def reopen(con, batch, why=None):
-    """a batch of version 3 back in play: its results and signals dropped, and the miners that sent them refused once
-    when `why` says why. The server never measures a whole strip itself."""
+    """a batch of version 3 or 4 back in play: its results and signals dropped, and the miners that sent them refused
+    once when `why` says why. The server never measures a whole strip or searches a whole stack itself."""
     if why:
         con.executemany("insert into refused values (?, ?, ?, ?)",
                         [(m, batch, why, time.time()) for m, in con.execute("select miner from result where batch = ? and miner != 'server'", (batch,))])
     con.execute("delete from result where batch = ?", (batch,))
     con.execute("delete from signal where batch = ?", (batch,))
-    con.execute("update batch set state = 'open', answer = null, sifted = 0, audited = 0, flat = null, flat_result = null where hash = ?", (batch,))
+    con.execute("update batch set state = 'open', answer = null, sifted = (version = 4), audited = 0, flat = null, flat_result = null where hash = ?", (batch,))
     con.execute("update curve set status = -1 where batch = ?", (batch,))
 
 
@@ -556,6 +556,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version, timeout = "neb-sky/1", 20
     seen, lock = {}, threading.Lock()
     feed = (0.0, b"")
+    stack = threading.Semaphore(1)
 
     def reply(self, code, body=b"", kind="application/octet-stream"):
         self.send_response(code)
@@ -607,11 +608,18 @@ class Handler(BaseHTTPRequestHandler):
             _, miner, net = self.who()
             if not self.allowed(con, miner, net):
                 return None
-            # a batch this miner has not answered, the one with the fewest results first
-            row = con.execute("""select b.raw from batch b where b.state = 'open' and coalesce(b.version, 1) = ?
-                                 and not exists (select 1 from result r where r.batch = b.hash and r.miner = ?)
-                                 order by (select count(*) from result r where r.batch = b.hash), random() limit 1""", (version, miner)).fetchone()
-            return self.reply(200, row[0]) if row else self.reply(204)
+            # a stack is tens of megabytes: one leaves at a time, and a miner that comes meanwhile is told there is none
+            if version == 4 and not Handler.stack.acquire(blocking=False):
+                return self.reply(204)
+            try:
+                # a batch this miner has not answered, the one with the fewest results first
+                row = con.execute("""select b.raw from batch b where b.state = 'open' and coalesce(b.version, 1) = ?
+                                     and not exists (select 1 from result r where r.batch = b.hash and r.miner = ?)
+                                     order by (select count(*) from result r where r.batch = b.hash), random() limit 1""", (version, miner)).fetchone()
+                return self.reply(200, row[0]) if row else self.reply(204)
+            finally:
+                if version == 4:
+                    Handler.stack.release()
 
     def do_POST(self):
         if urlparse(self.path).path not in ("/sky/v1/result", "/sky/v2/result", "/sky/v3/result", "/sky/v4/result"):

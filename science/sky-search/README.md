@@ -22,6 +22,8 @@ on the server's network. The server checks the results and runs the tests that s
 | `sift.py` | detection tests on the slots of an agreed batch, then the pixel test on the strongest signals |
 | `sky_client.py` | a miner as small as it gets; `--engine COMMAND` tries any implementation against a server |
 | `make_vectors.py` | writes `vectors/sky-search.txt` |
+| `moving_ref.py` | prototype: the reference of a search for moving objects in a stack of images, integers only |
+| `moving_batch.py` | prototype, server side: a cutout of the full-frame images cleaned once and turned into integers |
 
 The Rust side is the crate `node/crates/neb-sky`: the same job, and the client that `neb-miner-cpu` and
 `neb-miner-gpu` start with `--sky`.
@@ -146,3 +148,30 @@ of the light curve traffic. The pixel test stays on the server.
   the release of its images.
 - A signal on its star is a candidate. Noise alone gives repeating dips too, and the flipped light curves of each
   batch count them.
+
+## Moving objects (prototype)
+
+`moving_ref.py` and `moving_batch.py` are a second search on the same full-frame images, for objects that move: a
+distant body of the solar system crosses a few pixels a day and is too faint for any single image. The method is
+shift and stack. The server removes everything that does not move, then the images are added along straight paths,
+one for each speed and each pixel, and an object adds up along its own path.
+
+It is a prototype. The job is not in `spec/sky-search.md`, `batch_server.py` does not hand it out, and no miner
+runs it. The split is the one of the transit search: the floating point happens once on the server
+(`moving_batch.py`), and the part a miner would run is sums and one integer division (`moving_ref.py`), so two
+implementations can be compared byte for byte.
+
+```
+python moving_batch.py CUBE.npz BATCH.npz --inject 120,30,-2.0,1.2,2
+python moving_ref.py BATCH.npz RESULT.bin
+python moving_batch.py --rank BATCH.npz RESULT.bin
+```
+
+`CUBE.npz` holds `cube`, the flux of a cutout of the full-frame images of one sector, and `time` in days.
+`--inject` adds a simulated object before the cleaning. The test of the search is that simulated objects come back
+at the right position and speed. `python moving_ref.py --check` and `python moving_batch.py --check` are the
+self-checks, and need no data.
+
+What is left before miners could run it: the batch and result formats in the specification with vectors, tiles of
+a whole CCD read from the archive, paths that follow an orbit over more than one sector, and the link between the
+sectors of one object.

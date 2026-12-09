@@ -6,6 +6,10 @@ the software version: a node checks them, not the software version.
 
 ## [Unreleased]
 
+- `science/sky-search`: prototype of a search for moving objects in the TESS full-frame images, by shift and stack.
+  `moving_batch.py` cleans a stack of images once on the server and turns it into integers, and `moving_ref.py`
+  adds them along straight paths with integer arithmetic only. It is not in the specification and no miner runs it.
+
 ## [1.1.0] - 2026-12-04
 
 Network upgrade at block 30420 of the main network, around 2026-12-09 15:00 UTC. **Every node and every miner needs this release, or a miner that names this block, before block 30420.** Same protocol version, network, genesis and dataset file as 1.0.12. Up to block 30419 the release accepts the same blocks as 1.0.12, so it can be installed at any time before, on the same data directory. Wallet-only users: no action is needed.

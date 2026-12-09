@@ -246,8 +246,10 @@ class Feed:
         last = self.get("moving-read") or 0
         if time.time() - last < self.a.every * 3600:
             return 60
-        self.put("moving-read", time.time())
-        return 0 if self.read_band() else None
+        if not self.read_band():
+            return None
+        self.put("moving-read", time.time())  # after the band is read: a failed read is tried again soon
+        return 0
 
 
 def watch(a):

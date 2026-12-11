@@ -21,7 +21,7 @@ python3 -I pow/oracle/shares_oracle.py --check vectors/shares_s1.txt --su1 9 --s
 
 `--check FILE` replays a vector file and compares every field. `--su1` and `--su2` set the update shifts (defaults 15 and 12) for the test-only variant of the vectors (`spec/shares.md` section 10.1). The exit code is 0 when everything matches, 1 on a mismatch or a malformed file, and 2 on a usage error.
 
-`pq_locks_oracle.py` needs Python 3 only:
+`pq_locks_oracle.py` takes BLAKE3 from `primitives.py`, so it needs numpy too:
 
 ```
 python3 -I pow/oracle/pq_locks_oracle.py --check vectors/pq-locks.txt

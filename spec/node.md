@@ -89,7 +89,7 @@ output  := amount (u64) || lock_type (u8) || lock_data (32)
 - `lock_type 2`, multisig m-of-n with 1 <= m <= n <= 15: `lock_data = H("multisig", m, n, public keys in order)`, with `m` and `n` as one byte each. The witness is `m (u8) || n (u8) || n public keys (32 each) || m signature entries`, where an entry is `key index (u8) || signature (64)`. The parameters and keys must reproduce `lock_data`, the key indexes must be below `n` and strictly increasing, and each signature must be valid for the key it names. Used for the project share output.
 - Any other lock type is invalid.
 
-On a network that sets the height `pq_from`, `spec/pq-locks.md` adds lock type 3 from that height on, and other witnesses for the locks of type 1 and 3. No network sets it.
+On a network that sets the height `pq_from`, `spec/pq-locks.md` adds lock type 3 from that height on, and other witnesses for the locks of type 1 and 3. The main network sets block 41940 and the third test network block 9000; the test network of `--testnet` sets no height.
 
 Signature message: `sighash = H("sighash", chain_id, txid, input_index, amount, lock_type, lock_data)`, where `input_index` is a u32, `amount` is a u64 (both little-endian) and the last three fields are those of the spent output, so a signature is bound to one chain, to one input and to the exact output it spends. `chain_id` is the genesis block id.
 
@@ -138,7 +138,7 @@ ASERT (absolutely scheduled exponentially rising targets, the aserti3-2d algorit
 The result clamps to the pow limit and to the floor of the compact target form (`0x00800000`); a target below the floor clamps up. The pow limit is a network parameter: a compact target not below the genesis target. The product of the anchor target and the factor is computed in 320 bits, so the arithmetic is exact for every compact target; below 2^239 it equals the reference arithmetic. `node/validators/asert_reference.py` reduces at 256 bits and gives identical results for every pow limit below 2^239; the vectors of section 10 do not distinguish the two.
 Test vectors: section 10.
 
-**Late blocks.** A network may set a height `late_from`, one of its chain parameters like the height of `spec/combined-ticket.md`; the main network and the test networks set none. A block at or above that height meets an easier target than that of its `bits` when it is dated long after the blocks before it. Let `newest` be the largest of the last 11 block times (the parent and its ten predecessors, or all of them when fewer exist: the blocks of rule 5 of 6.1), and `late = time - newest` for the `time` of the block. The shift of the block is
+**Late blocks.** A network may set a height `late_from`, one of its chain parameters like the height of `spec/combined-ticket.md`; the main network sets block 41940, the third test network block 9000, and the test network of `--testnet` sets none. A block at or above that height meets an easier target than that of its `bits` when it is dated long after the blocks before it. Let `newest` be the largest of the last 11 block times (the parent and its ten predecessors, or all of them when fewer exist: the blocks of rule 5 of 6.1), and `late = time - newest` for the `time` of the block. The shift of the block is
 
 ```
 shift = 0                                    when late < 900 (a time before `newest` included)

@@ -46,6 +46,11 @@ pub const GENESIS_BITS: u32 = 0xC7B3_8C00;
 /// parent (spec/combined-ticket.md). Below it nothing changes; a node without this height leaves the chain there.
 pub const COMBINED_FROM: u32 = 30_420;
 
+/// The height from which a block dated long after the last ones meets an easier target (spec/node.md section 6.2)
+/// and a lock may commit to a key (spec/pq-locks.md). Both rules start at the same block. Below it nothing
+/// changes; a node without this height leaves the chain at the first block that uses one of the two rules.
+pub const SECOND_SWITCH: u32 = 41_940;
+
 pub const DATASET_NAMES: [&str; 2] = ["kepler-v2", "tess"];
 
 /// BLAKE3 of the dataset set file of the main network.
@@ -144,8 +149,8 @@ pub fn chain_params(datasets: Vec<SharedDataset>) -> ChainParams {
         datasets,
         upgrades: Vec::new(),
         combined_from: Some(COMBINED_FROM),
-        late_from: None,
-        pq_from: None,
+        late_from: Some(SECOND_SWITCH),
+        pq_from: Some(SECOND_SWITCH),
     }
 }
 
@@ -229,6 +234,10 @@ mod tests {
         assert_eq!((COMBINED_FROM, COMBINED_FROM % 2), (30_420, 0));
         assert!(!net.chain.combined_at(COMBINED_FROM - 1) && net.chain.combined_at(COMBINED_FROM));
         assert!(!net.chain.commits_models_at(COMBINED_FROM - 1) && net.chain.commits_models_at(COMBINED_FROM));
+        // the late rule and the key locks start together at the second height of docs/mainnet.md, and not before
+        assert_eq!(SECOND_SWITCH, 41_940);
+        assert_eq!((net.chain.late_from, net.chain.pq_from), (Some(SECOND_SWITCH), Some(SECOND_SWITCH)));
+        assert!(!net.chain.pq_at(SECOND_SWITCH - 1) && net.chain.pq_at(SECOND_SWITCH));
     }
 
     #[test]

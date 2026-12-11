@@ -1,6 +1,6 @@
 # Key locks: lock type 3 and the key of a lock
 
-This document is normative. It extends `spec/node.md` sections 3, 5 and 6 from a height `pq_from`, one of the chain parameters of a network like the heights of `spec/combined-ticket.md` and of the late rule (`spec/node.md` section 6.2). The main network and the test networks set none: below `pq_from`, and on a network that sets no height, nothing of this document applies and a block that uses it is invalid.
+This document is normative. It extends `spec/node.md` sections 3, 5 and 6 from a height `pq_from`, one of the chain parameters of a network like the heights of `spec/combined-ticket.md` and of the late rule (`spec/node.md` section 6.2). The main network sets block 41940 and the third test network block 9000, each the height of its late rule; the test network of `--testnet` sets none. Below `pq_from`, and on a network that sets no height, nothing of this document applies and a block that uses it is invalid.
 
 ## 1. Summary
 

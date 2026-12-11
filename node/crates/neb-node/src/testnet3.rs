@@ -3,7 +3,8 @@
 //!
 //! It has the rules and the dataset file of the main network (two KEP1 slots: Kepler and TESS), so the mining
 //! software of the main network runs on it unchanged up to [`COMBINED_FROM`]. From that height an attempt works on
-//! both models and the coinbase names the models of the parent. The genesis block pays the reward of height 0 and
+//! both models and the coinbase names the models of the parent. From [`SECOND_SWITCH`] it has the late rule and the
+//! key locks, before the main network. The genesis block pays the reward of height 0 and
 //! nothing else: there is no carry-over. Its coins have no value.
 
 use neb_block::Header;
@@ -33,6 +34,10 @@ pub const GENESIS_BITS: u32 = POW_LIMIT_BITS;
 /// The height from which the ticket of an attempt covers both slots and the coinbase names the models of the
 /// parent (spec/combined-ticket.md).
 pub const COMBINED_FROM: u32 = 200;
+
+/// The height from which a block dated long after the last ones meets an easier target (spec/node.md section 6.2)
+/// and a lock may commit to a key (spec/pq-locks.md). Both rules start at the same block.
+pub const SECOND_SWITCH: u32 = 9_000;
 
 /// The relay of this network. It listens on its own port, next to a relay of the main network.
 pub const DEFAULT_SEEDS: [&str; 1] = ["seed3.neuralenginebyte.org:3450"];
@@ -87,6 +92,7 @@ pub fn chain_params(datasets: Vec<SharedDataset>) -> ChainParams {
     let mut params = mainnet::chain_params(datasets);
     (params.difficulty.anchor_bits, params.difficulty.anchor_time) = (GENESIS_BITS, GENESIS_TIME);
     params.combined_from = Some(COMBINED_FROM);
+    (params.late_from, params.pq_from) = (Some(SECOND_SWITCH), Some(SECOND_SWITCH));
     params
 }
 
@@ -143,6 +149,12 @@ mod tests {
         assert_eq!(COMBINED_FROM % 2, 0);
         assert!(!chain.combined_at(COMBINED_FROM - 1) && chain.combined_at(COMBINED_FROM));
         assert!(!chain.commits_models_at(COMBINED_FROM - 1) && chain.commits_models_at(COMBINED_FROM));
+        // the late rule and the key locks start together, after the ticket over every slot
+        assert_eq!((chain.late_from, chain.pq_from), (Some(SECOND_SWITCH), Some(SECOND_SWITCH)));
+        assert_eq!(SECOND_SWITCH, 9_000);
+        assert!(SECOND_SWITCH > COMBINED_FROM && !chain.pq_at(SECOND_SWITCH - 1) && chain.pq_at(SECOND_SWITCH));
+        // this network reaches the height before the main network
+        const { assert!(SECOND_SWITCH < mainnet::SECOND_SWITCH) };
         // the height of this network, far below the one of the main network
         assert!(
             COMBINED_FROM < mainnet::COMBINED_FROM && !mainnet::chain_params(datasets()).combined_at(COMBINED_FROM)

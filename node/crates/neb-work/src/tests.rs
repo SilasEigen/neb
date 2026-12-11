@@ -568,3 +568,44 @@ fn a_confirmed_spend_removes_the_conflicting_pool_transaction() {
     // the index no longer names `pending`: the same input is accepted again (the test state did not spend it)
     assert_eq!(pool.accept(&state, &pending), Ok(10_000));
 }
+
+// A late block meets an easier target (spec/node.md section 6.2): a job carries the target of its first time, keeps
+// the bits and the share target of the round, and its window ends before the target changes.
+#[test]
+fn a_job_on_a_late_tip_has_the_eased_target_until_the_next_step() {
+    let mut state = chain_with(&key(9));
+    let (pool, lock) = (Mempool::new(), lock_of(&key(2)));
+    let bits = state.params.difficulty.next_bits(0, T0).expect("difficulty");
+    let job_at = |state: &ChainState, now: u32| {
+        let mut work = Work::new();
+        let id = work.make_job(state, &pool, lock, now).expect("job");
+        work.job(id).unwrap().job.clone()
+    };
+    // A network without the rule: the target of the bits and the whole window, however late.
+    let job = job_at(&state, T0 + 5_000);
+    assert_eq!((job.target, job.time_window), (neb_chain::proof_target(bits, 0).unwrap().0, 3_600));
+
+    state.params.late_from = Some(1);
+    for (after, shift, window) in [
+        (60, 0, 839),
+        (899, 0, 0),
+        (900, 1, 119),
+        (1_019, 1, 0),
+        (1_020, 2, 119),
+        (1_379, 4, 0),
+        (1_380, 5, 3_600),
+        (5_000, 5, 3_600),
+    ] {
+        let now = T0 + after;
+        let job = job_at(&state, now);
+        assert_eq!((job.time_start, job.time_window, job.bits), (now, window, bits), "{after} s");
+        assert_eq!(job.target, neb_chain::proof_target(bits, shift).unwrap().0, "{after} s");
+        assert_eq!(job.share_target, neb_chain::share_target(bits).unwrap().0);
+        // Every time of the job has the target of the job, and the header of its last time passes the header rules.
+        let last = job.time_start + job.time_window;
+        assert_eq!((state.late_shift(job.time_start), state.late_shift(last)), (shift, shift));
+        assert!(shift == 5 || state.late_shift(last + 1) == shift + 1);
+        let header = job.header(&vec![0u8; job.extranonce_size as usize], last, 0);
+        assert!(state.check_header(&header, last).is_ok());
+    }
+}

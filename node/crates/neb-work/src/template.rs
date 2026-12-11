@@ -28,6 +28,7 @@ use crate::mempool::Mempool;
 use neb_chain::Block;
 use neb_chain::block::{ShareRecord, body_root_of, shares_root};
 use neb_chain::model::{AttemptModels, share_key, share_target};
+use neb_chain::proof_target;
 use neb_chain::state::{ChainState, project_share, subsidy};
 use neb_chain::tx::{LOCK_MULTISIG, LOCK_SINGLE, Transaction, TxIn, TxOut, h};
 
@@ -310,7 +311,6 @@ impl Work {
         let branch = branch_for_coinbase(&other_leaves);
 
         let bits = state.params.difficulty.next_bits(state.height(), state.tip_time()).map_err(|e| e.to_string())?;
-        let target = Target::from_bits(bits).map_err(|e| e.to_string())?;
         let round_target = share_target(bits).map_err(|e| e.to_string())?;
         // Records kept for the parent of the tip; `valid_shares` checks them on
         // the model of the tip's parent, sorts them and cuts the list to 256.
@@ -328,6 +328,10 @@ impl Work {
             .filter(|(_, t)| t.job.parent == state.tip_id())
             .map_or(0, |(_, t)| t.job.time_start.saturating_add(1).min(now.saturating_add(60)));
         let starting_time = now.max(state.median_time().saturating_add(1)).max(after_newest);
+        // A late block meets an easier target (spec/node.md section 6.2). The target of the job is that of its
+        // first time, and its window ends before the target changes: every time of the job has that target.
+        let target = proof_target(bits, state.late_shift(starting_time)).map_err(|e| e.to_string())?;
+        let time_window = state.late_next_step(starting_time).map_or(3600, |next| (next - starting_time - 1).min(3600));
         let id = self.next_id;
         self.next_id += 1;
         let tx_count = (chosen.len() + 1) as u32;
@@ -337,7 +341,7 @@ impl Work {
             version: 1,
             parent: state.tip_id(),
             time_start: starting_time,
-            time_window: 3600,
+            time_window,
             bits,
             target: target.0,
             share_target: round_target.0,
@@ -348,8 +352,8 @@ impl Work {
             tx_count,
             shares_root: shares_root(&shares),
             height,
-            // Local policy: 300 s after creation. The time window of 3600 s is
-            // fixed by the spec.
+            // Local policy: 300 s after creation. The time window is at most
+            // the 3600 s of the spec.
             expiry: now.saturating_add(300),
         };
         let mut txs = vec![zeros];

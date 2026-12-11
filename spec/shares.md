@@ -181,7 +181,7 @@ The key of an attempt is the block id: for a block `B` of height `h` with header
 ticket(M(P)[h mod K], D[h mod K], BLAKE3(H_B)) <= target(B.bits)
 ```
 
-where `P` is the parent of `B`, `ticket` is the ticket of section 5.4 evaluated with the weights of the model of slot `h mod K` in the state `M(P)` (section 11.2) and the samples of the dataset `D[h mod K]` of that slot (section 11.6), and the target is the compact target of `spec/node.md` section 4.1, compared as 256-bit little-endian integers. The genesis block carries no proof. A header alone cannot be checked, because `M(P)` depends on the bodies of the ancestors of `B`.
+where `P` is the parent of `B`, `ticket` is the ticket of section 5.4 evaluated with the weights of the model of slot `h mod K` in the state `M(P)` (section 11.2) and the samples of the dataset `D[h mod K]` of that slot (section 11.6), and the target is the compact target of `spec/node.md` section 4.1, compared as 256-bit little-endian integers. A late block is checked against that target times a power of two (`spec/node.md` section 6.2); the `bits` of the block and the share target of its round do not change. The genesis block carries no proof. A header alone cannot be checked, because `M(P)` depends on the bodies of the ancestors of `B`.
 
 ### 11.2 States and share lists
 

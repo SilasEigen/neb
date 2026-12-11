@@ -144,6 +144,7 @@ pub fn chain_params(datasets: Vec<SharedDataset>) -> ChainParams {
         datasets,
         upgrades: Vec::new(),
         combined_from: Some(COMBINED_FROM),
+        late_from: None,
     }
 }
 

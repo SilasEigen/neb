@@ -18,9 +18,12 @@
 //! and must match, so a damaged value cannot change the chain. If the index is
 //! missing or inconsistent, it is rebuilt from the log by following parent
 //! links. `open` chooses the tip with the most cumulative work, never the one
-//! with the most blocks. The store knows no chain rule, so a caller that
-//! checks blocks uses `open_unresolved`, reads the tips with `candidate_tips`
-//! and names the chain it accepts with `set_chain`.
+//! with the most blocks. The work of a block is that of the target its ticket
+//! had to meet, which is easier than its `bits` for a late block (spec/node.md
+//! section 6.2); the store is told the height that rule starts at. It knows
+//! no other chain rule, so a caller that checks blocks uses `open_unresolved`,
+//! reads the tips with `candidate_tips` and names the chain it accepts with
+//! `set_chain`.
 //!
 //! `BlockStore` has no internal locking; callers serialise access.
 
@@ -29,7 +32,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use neb_chain::{Block, Work};
+use neb_chain::{Block, Work, late_shift_of, proof_target};
 
 /// Record magic for a block: the bytes "BLK1" read as a little-endian u32.
 const BLOCK_MAGIC: u32 = u32::from_le_bytes(*b"BLK1");
@@ -143,15 +146,18 @@ pub struct BlockStore {
     chain: Vec<[u8; 32]>,
     /// Cumulative work per best-chain block, parallel to `chain`.
     chain_work: Vec<Work>,
+    /// The height from which a late block meets an easier target; `None` on a network without that rule.
+    late_from: Option<u32>,
 }
 
 impl BlockStore {
     /// Opens or creates the store in `dir`: repairs torn tails and rebuilds
     /// the index when it is missing or inconsistent, on the tip with the most
     /// cumulative work. Errors on a damaged block record that is not the last
-    /// one, and on blocks whose parent is absent from the log.
+    /// one, and on blocks whose parent is absent from the log. For a network
+    /// without the late rule; a node opens its store with `open_unresolved`.
     pub fn open(dir: impl AsRef<Path>) -> Result<BlockStore, StoreError> {
-        let mut store = BlockStore::open_unresolved(dir)?;
+        let mut store = BlockStore::open_unresolved(dir, None)?;
         if store.needs_chain() {
             let (tip, _) = store.candidate_tips()?.into_iter().next().ok_or(StoreError::Corrupt("no tip".into()))?;
             store.set_chain(&tip)?;
@@ -161,8 +167,10 @@ impl BlockStore {
 
     /// As `open`, except that a missing or inconsistent index is left as it
     /// is: the store has no best chain, `needs_chain` is true, and the caller
-    /// names the chain with `set_chain`, which writes the index.
-    pub fn open_unresolved(dir: impl AsRef<Path>) -> Result<BlockStore, StoreError> {
+    /// names the chain with `set_chain`, which writes the index. `late_from`
+    /// is the height from which a late block meets an easier target
+    /// (`ChainParams::late_from`), which the work of a block depends on.
+    pub fn open_unresolved(dir: impl AsRef<Path>, late_from: Option<u32>) -> Result<BlockStore, StoreError> {
         let dir = dir.as_ref().to_path_buf();
         fs::create_dir_all(&dir)?;
         let block_path = dir.join("blocks.dat");
@@ -186,7 +194,7 @@ impl BlockStore {
         let mut chain_work = Vec::new();
         // Any index error, including I/O, selects the rebuild: the log is the
         // source of truth.
-        let index_ok = scan_index(&mut index_file, &blocks, &mut chain, &mut chain_work).unwrap_or(false);
+        let index_ok = scan_index(&mut index_file, &blocks, late_from, &mut chain, &mut chain_work).unwrap_or(false);
         // An empty index next to a non-empty log (index deleted) also rebuilds.
         let needs_rebuild = !index_ok || chain.is_empty() && !blocks.is_empty();
         let index_file = if needs_rebuild {
@@ -197,7 +205,7 @@ impl BlockStore {
             Some(index_file)
         };
 
-        Ok(BlockStore { dir, blocks_file, index_file, blocks, offsets, chain, chain_work })
+        Ok(BlockStore { dir, blocks_file, index_file, blocks, offsets, chain, chain_work, late_from })
     }
 
     /// True when the index was missing or inconsistent and no chain was named yet.
@@ -211,7 +219,7 @@ impl BlockStore {
     /// stored block names as parent; blocks whose ancestry does not reach a
     /// genesis block are ignored.
     pub fn candidate_tips(&self) -> Result<Vec<([u8; 32], Work)>, StoreError> {
-        let work = cumulative_work(&self.blocks)?;
+        let work = cumulative_work(&self.blocks, self.late_from)?;
         let parents: BTreeSet<[u8; 32]> = self.blocks.values().map(|b| b.header.parent).collect();
         let mut tips: Vec<([u8; 32], Work)> = work.into_iter().filter(|(id, _)| !parents.contains(id)).collect();
         // The ids come in increasing order and the sort is stable: equal work keeps the smaller id first.
@@ -245,8 +253,8 @@ impl BlockStore {
         let chain = self.chain_to(tip)?;
         let mut chain_work = Vec::with_capacity(chain.len());
         let mut work = Work::ZERO;
-        for id in &chain {
-            work = work + block_work(&self.blocks[id])?;
+        for (height, id) in chain.iter().enumerate() {
+            work = work + block_work(&self.blocks, self.late_from, height as u32, &self.blocks[id])?;
             chain_work.push(work);
         }
         let index_path = self.dir.join("index.dat");
@@ -332,7 +340,8 @@ impl BlockStore {
         if !parent_ok {
             return Err(StoreError::Corrupt("connect event does not extend the chain".into()));
         }
-        let work = self.chain_work.last().copied().unwrap_or(Work::ZERO) + block_work(block)?;
+        let one = block_work(&self.blocks, self.late_from, self.chain.len() as u32, block)?;
+        let work = self.chain_work.last().copied().unwrap_or(Work::ZERO) + one;
         self.put_block(block)?;
         self.append_connect(&id, work)?;
         self.chain.push(id);
@@ -370,10 +379,18 @@ impl BlockStore {
     }
 }
 
-/// Work of one block, `floor(2^256 / (target + 1))` at its `bits` (spec/node.md
-/// section 6.5).
-fn block_work(block: &Block) -> Result<Work, StoreError> {
-    Work::of_bits(block.header.bits).map_err(|e| StoreError::Corrupt(format!("block bits: {e}")))
+/// Work of the block `block` at `height`, `floor(2^256 / (target + 1))` (spec/node.md section 6.5), where the
+/// target is the one its ticket had to meet: that of its `bits`, or an easier one when the block is late (section
+/// 6.2). `blocks` holds the blocks before it.
+fn block_work(
+    blocks: &BTreeMap<[u8; 32], Block>,
+    late_from: Option<u32>,
+    height: u32,
+    block: &Block,
+) -> Result<Work, StoreError> {
+    let shift = late_shift_of(late_from, height, &block.header, |id| blocks.get(id).map(|b| b.header));
+    let target = proof_target(block.header.bits, shift).map_err(|e| StoreError::Corrupt(format!("block bits: {e}")))?;
+    Ok(Work::of_target(&target))
 }
 
 /// Connect event payload: event byte, block id, cumulative work.
@@ -451,6 +468,7 @@ fn scan_blocks(
 fn scan_index(
     file: &mut File,
     blocks: &BTreeMap<[u8; 32], Block>,
+    late_from: Option<u32>,
     chain: &mut Vec<[u8; 32]>,
     chain_work: &mut Vec<Work>,
 ) -> Result<bool, StoreError> {
@@ -505,7 +523,8 @@ fn scan_index(
                 if !parent_ok {
                     return Ok(false);
                 }
-                let expected = chain_work.last().copied().unwrap_or(Work::ZERO) + block_work(block)?;
+                let one = block_work(blocks, late_from, chain.len() as u32, block)?;
+                let expected = chain_work.last().copied().unwrap_or(Work::ZERO) + one;
                 let recorded = Work::from_le_bytes(payload[33..65].try_into().unwrap());
                 if recorded != expected {
                     return Ok(false);
@@ -524,21 +543,27 @@ fn scan_index(
     }
 }
 
-/// The cumulative work of every block whose ancestry reaches a genesis block.
-/// Memoised: each block's work is computed once from the nearest known
+/// The cumulative work of every block of `blocks` whose ancestry reaches a genesis block, with the late rule from
+/// the height `late_from` (see `block_work`). Memoised: each block's work is computed once from the nearest known
 /// ancestor, so the pass is linear in the number of blocks.
-fn cumulative_work(blocks: &BTreeMap<[u8; 32], Block>) -> Result<BTreeMap<[u8; 32], Work>, StoreError> {
+pub fn cumulative_work(
+    blocks: &BTreeMap<[u8; 32], Block>,
+    late_from: Option<u32>,
+) -> Result<BTreeMap<[u8; 32], Work>, StoreError> {
     let mut work: BTreeMap<[u8; 32], Work> = BTreeMap::new();
+    // The height of each block that has its work: the late rule starts at a height.
+    let mut heights: BTreeMap<[u8; 32], u32> = BTreeMap::new();
     'blocks: for id in blocks.keys() {
         if work.contains_key(id) {
             continue;
         }
         let mut path = Vec::new();
         let mut cur = *id;
-        let base;
+        // The work and the height of the first block of the path.
+        let (base, first);
         loop {
             if let Some(w) = work.get(&cur) {
-                base = *w;
+                (base, first) = (*w, heights[&cur] + 1);
                 break;
             }
             // A branch whose ancestry does not reach a genesis block has no
@@ -546,7 +571,7 @@ fn cumulative_work(blocks: &BTreeMap<[u8; 32], Block>) -> Result<BTreeMap<[u8; 3
             let Some(block) = blocks.get(&cur) else { continue 'blocks };
             path.push(cur);
             if block.header.parent == [0u8; 32] {
-                base = Work::ZERO;
+                (base, first) = (Work::ZERO, 0);
                 break;
             }
             cur = block.header.parent;
@@ -556,10 +581,11 @@ fn cumulative_work(blocks: &BTreeMap<[u8; 32], Block>) -> Result<BTreeMap<[u8; 3
             }
         }
         let mut w = base;
-        for p in path.iter().rev() {
+        for (height, p) in (first..).zip(path.iter().rev()) {
             let block = blocks.get(p).ok_or(StoreError::MissingBlock(*p))?;
-            w = w + block_work(block)?;
+            w = w + block_work(blocks, late_from, height, block)?;
             work.insert(*p, w);
+            heights.insert(*p, height);
         }
     }
     Ok(work)

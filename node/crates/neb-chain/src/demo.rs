@@ -28,6 +28,7 @@ pub fn demo_params(anchor_time: u32, project_lock: [u8; 32]) -> ChainParams {
         datasets: vec![Arc::new(SyntheticDataset::new())],
         upgrades: Vec::new(),
         combined_from: None,
+        late_from: None,
     }
 }
 
@@ -54,6 +55,7 @@ pub fn easy_params(anchor_time: u32, project_lock: [u8; 32]) -> ChainParams {
         datasets: vec![Arc::new(SyntheticDataset::new())],
         upgrades: Vec::new(),
         combined_from: None,
+        late_from: None,
     }
 }
 

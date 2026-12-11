@@ -20,10 +20,16 @@ impl Work {
     /// `floor(2^256 / (target + 1))`, computed exactly. Errors when `bits` is
     /// not a normalised compact target.
     pub fn of_bits(bits: u32) -> Result<Work, TargetError> {
-        let target = Target::from_bits(bits)?;
-        // Divisor = target + 1 in five limbs. The target is at most
-        // 0xFFFFFF << 232 = 2^256 - 2^232, so target + 1 < 2^256: the carry
-        // out of the fourth limb never happens and the fifth limb stays zero.
+        Ok(Work::of_target(&Target::from_bits(bits)?))
+    }
+
+    /// The work of one block whose ticket had to meet `target`:
+    /// `floor(2^256 / (target + 1))`, computed exactly. The work of a late
+    /// block is that of its eased target, not of its `bits` (spec/node.md
+    /// section 6.2). `target` is at least 1, as every target of a block is.
+    pub fn of_target(target: &Target) -> Work {
+        // Divisor = target + 1 in five limbs: the fifth limb is set only for
+        // the largest target, 2^256 - 1, whose work is one attempt.
         let mut divisor = [0u64; 5];
         for (i, limb) in divisor.iter_mut().take(4).enumerate() {
             let mut b = [0u8; 8];
@@ -31,17 +37,16 @@ impl Work {
             *limb = u64::from_le_bytes(b);
         }
         let mut carry = true;
-        for limb in divisor.iter_mut().take(4) {
+        for limb in divisor.iter_mut() {
             let (v, c) = limb.overflowing_add(carry as u64);
             *limb = v;
             carry = c;
         }
-        debug_assert!(!carry);
         // Binary long division of 2^256, one dividend bit per step from bit
         // 255 down to bit 0. The only set bit of 2^256 is bit 256, which is
         // consumed by the initial remainder 1; the remainder stays below the
         // divisor, so it fits five limbs after the shift. The quotient is
-        // below 2^256 because the divisor is at least 2^23 + 1.
+        // below 2^256 because the divisor is at least 2.
         let mut rem = [1u64, 0, 0, 0, 0];
         let mut quotient = [0u64; 4];
         for i in (0..256).rev() {
@@ -56,7 +61,7 @@ impl Work {
                 quotient[i / 64] |= 1u64 << (i % 64);
             }
         }
-        Ok(Work(quotient))
+        Work(quotient)
     }
 
     /// 32 bytes, little-endian: the encoding in the index of `neb-store`.

@@ -186,7 +186,7 @@ impl Node {
     /// another genesis, a stored block does not connect, or a stored block has no parent in the store
     /// (`NodeError::Store`).
     pub fn open(config: NodeConfig) -> Result<Node, NodeError> {
-        let mut store = BlockStore::open_unresolved(&config.data_dir)?;
+        let mut store = BlockStore::open_unresolved(&config.data_dir, config.network.chain.late_from)?;
         let genesis = config.network.genesis.clone();
         let (params, dir) = (&config.network.chain, &config.data_dir);
         let (state, start) = if store.needs_chain() {
@@ -239,37 +239,7 @@ impl Node {
                 h = h.saturating_add(1);
             }
         }
-        let mut block_work: BTreeMap<[u8; 32], ChainWork> = BTreeMap::new();
-        let ids: Vec<[u8; 32]> = blocks.keys().copied().collect();
-        for id in ids {
-            if block_work.contains_key(&id) {
-                continue;
-            }
-            let mut path = Vec::new();
-            let mut cur = id;
-            let base;
-            loop {
-                if let Some(w) = block_work.get(&cur) {
-                    base = *w;
-                    break;
-                }
-                let block = blocks.get(&cur).ok_or_else(missing_parent)?;
-                path.push(cur);
-                if block.header.parent == [0u8; 32] {
-                    base = ChainWork::ZERO;
-                    break;
-                }
-                cur = block.header.parent;
-            }
-            let mut w = base;
-            for p in path.iter().rev() {
-                let block = &blocks[p];
-                let one = ChainWork::of_bits(block.header.bits)
-                    .map_err(|e| NodeError::Header(format!("stored block bits: {e}")))?;
-                w = w + one;
-                block_work.insert(*p, w);
-            }
-        }
+        let block_work = neb_store::cumulative_work(&blocks, params.late_from)?;
         let mut best_index = BTreeMap::new();
         for height in 0..=state.height() {
             best_index.insert(state.id_at(height), height);
@@ -498,7 +468,7 @@ impl Node {
     /// block connects.
     pub fn accept_block_from(&self, block: Block, budget: Option<&mut TokenBucket>) -> Result<BlockOutcome, NodeError> {
         let id = block.id();
-        let (height, parent, models) = {
+        let (height, parent, shift, models) = {
             let inner = self.inner.lock().expect("node lock");
             if inner.blocks.contains_key(&id) {
                 return Ok(BlockOutcome::AlreadyKnown);
@@ -518,7 +488,11 @@ impl Node {
             } else {
                 models_of(&inner, &parent.parent).ok_or(NodeError::Orphan)?
             };
-            (parent_height + 1, parent, (model_p, model_pp))
+            // A late block meets an easier target and counts the work of that target (spec/node.md section 6.2).
+            let late_from = self.network.chain.late_from;
+            let header_of = |id: &[u8; 32]| inner.blocks.get(id).map(|b| b.header);
+            let shift = neb_chain::late_shift_of(late_from, parent_height + 1, &block.header, header_of);
+            (parent_height + 1, parent, shift, (model_p, model_pp))
         };
         // The node lock is released: waiting for tokens may take seconds.
         if let (true, Some(budget)) = (self.verify_pow, budget) {
@@ -533,7 +507,7 @@ impl Node {
         }
         let model = neb_chain::verify_block(
             &self.network.chain,
-            self.verify_pow,
+            self.verify_pow.then_some(shift),
             &block,
             &parent,
             height,
@@ -548,8 +522,9 @@ impl Node {
             return Ok(BlockOutcome::AlreadyKnown);
         }
         let parent_work = *inner.block_work.get(&block.header.parent).ok_or(NodeError::Orphan)?;
-        let one = ChainWork::of_bits(block.header.bits).map_err(|e| NodeError::Header(format!("target: {e}")))?;
-        let cumulative = parent_work + one;
+        let target =
+            neb_chain::proof_target(block.header.bits, shift).map_err(|e| NodeError::Header(format!("target: {e}")))?;
+        let cumulative = parent_work + ChainWork::of_target(&target);
 
         if inner.state.tip_id() == block.header.parent {
             inner.state.connect_verified(&block, model).map_err(|e| NodeError::Connect(e.to_string()))?;

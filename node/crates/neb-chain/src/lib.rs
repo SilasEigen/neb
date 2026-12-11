@@ -8,7 +8,8 @@
 //! - `tx`: transaction encoding, `txid`, `sighash`, lock verification.
 //! - `work`: 256-bit cumulative work for chain selection.
 //! - `model`: proof of work and share list of a block, and the model step.
-//! - `state`: UTXO set, connect, disconnect, reorganisation, header rules.
+//! - `state`: UTXO set, connect, disconnect, reorganisation.
+//! - `header`: header rules of a child of the tip, and the target of a late block.
 //! - `upgrade`: the datasets and models of the dataset upgrades at a height.
 //! - `demo`: block construction helpers for tests and tools.
 //! - `fixture`: recorded chains that tests and tools replay (test support, not used by the node).
@@ -23,6 +24,7 @@
 pub mod block;
 pub mod demo;
 pub mod fixture;
+pub mod header;
 pub mod model;
 pub mod state;
 pub mod tx;
@@ -34,6 +36,8 @@ mod tests;
 #[cfg(test)]
 mod tests_combined;
 #[cfg(test)]
+mod tests_late;
+#[cfg(test)]
 mod tests_shares;
 #[cfg(test)]
 mod tests_snapshot;
@@ -41,6 +45,7 @@ mod tests_snapshot;
 mod tests_upgrade;
 
 pub use block::{Block, ShareRecord};
+pub use header::{late_shift_of, newest_time, proof_target};
 pub use model::{
     AttemptModels, AttemptPart, MODEL_DEPTH, Models, ProofError, SHARE_RATIO_LOG2, initial_models, models_hash,
     share_key, share_target, slot, upgrade_model, verify_block,

@@ -19,7 +19,7 @@ use std::sync::Arc;
 /// A block removed by a reorganisation: its id and its state.
 pub type RemovedBlock = ([u8; 32], Models);
 
-use neb_block::{Header, Target};
+use neb_block::Target;
 use neb_difficulty::Params as DifficultyParams;
 use neb_pow::shares::{Model, ShareBuffers, SharedDataset};
 
@@ -91,6 +91,9 @@ pub struct ChainParams {
     /// The height from which the ticket of an attempt covers every model slot (`model::attempt_ticket`); `None` on
     /// a network whose blocks are mined on the slot of their height alone.
     pub combined_from: Option<u32>,
+    /// The height from which a late block meets an easier target (`header::proof_target`); `None` on a network
+    /// whose blocks all meet the target of their `bits`.
+    pub late_from: Option<u32>,
 }
 
 pub use crate::upgrade::Upgrade;
@@ -152,32 +155,7 @@ impl std::fmt::Display for ChainError {
 
 impl std::error::Error for ChainError {}
 
-#[derive(Debug)]
-/// Header rules 1 to 5 of spec/node.md section 6.1, in the order they are
-/// checked.
-pub enum HeaderError {
-    Version,
-    UnknownParent,
-    Difficulty(String),
-    BadBits,
-    StaleTime,
-    FutureTime,
-}
-
-impl std::fmt::Display for HeaderError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            HeaderError::Version => write!(f, "header version is not 1"),
-            HeaderError::UnknownParent => write!(f, "parent is not the tip"),
-            HeaderError::Difficulty(e) => write!(f, "difficulty: {e}"),
-            HeaderError::BadBits => write!(f, "bits is not the value the chain computes"),
-            HeaderError::StaleTime => write!(f, "time not after the median of the last 11"),
-            HeaderError::FutureTime => write!(f, "time more than 120 s ahead"),
-        }
-    }
-}
-
-impl std::error::Error for HeaderError {}
+pub use crate::header::HeaderError;
 
 mod coins;
 mod snapshot;
@@ -204,7 +182,7 @@ pub struct ChainState {
     /// (tests of the other rules); the model step still runs. Always true in
     /// the node.
     pub verify_pow: bool,
-    blocks: Vec<Block>,
+    pub(crate) blocks: Vec<Block>,
     undos: Vec<Undo>,
     /// The state (one model per slot) of each of the last `MODEL_DEPTH + 1`
     /// blocks of the best chain, the tip last (spec/shares.md section 11.4).
@@ -288,15 +266,6 @@ impl ChainState {
         self.tip().header.time
     }
 
-    /// Median of the times of the last 11 blocks (all of them when fewer
-    /// exist): the element at index n / 2 of the sorted times. A child of the
-    /// tip needs a later time (spec/node.md section 6.1).
-    pub fn median_time(&self) -> u32 {
-        let mut times: Vec<u32> = self.blocks.iter().rev().take(11).map(|b| b.header.time).collect();
-        times.sort_unstable();
-        times[times.len() / 2]
-    }
-
     /// The best chain's UTXO set.
     pub fn utxo(&self, op: &OutPoint) -> Option<&Utxo> {
         self.utxos.get(op)
@@ -348,37 +317,6 @@ impl ChainState {
     /// The model the next block works on (see `model_at`).
     pub fn tip_model(&self) -> Arc<Model> {
         self.model_at(self.height()).expect("the tip state is always present")
-    }
-
-    /// Header rules 1 to 5 of spec/node.md section 6.1 for a child of the
-    /// tip, cheapest first: version, parent, `bits` from the difficulty rule,
-    /// then the time window. `now` is the node's Unix time in seconds, a
-    /// local input: it only bounds how far ahead a block may be, so nodes
-    /// with different clocks can disagree on a block that is near the limit
-    /// until the limit passes. The proof of work and the shares need the
-    /// model and are checked by `verify_block`.
-    pub fn check_header(&self, header: &Header, now: u32) -> Result<(), HeaderError> {
-        if header.version != 1 {
-            return Err(HeaderError::Version);
-        }
-        if header.parent != self.tip_id() {
-            return Err(HeaderError::UnknownParent);
-        }
-        let want = self
-            .params
-            .difficulty
-            .next_bits(self.height(), self.tip_time())
-            .map_err(|e| HeaderError::Difficulty(e.to_string()))?;
-        if header.bits != want {
-            return Err(HeaderError::BadBits);
-        }
-        if header.time <= self.median_time() {
-            return Err(HeaderError::StaleTime);
-        }
-        if u64::from(header.time) > u64::from(now) + 120 {
-            return Err(HeaderError::FutureTime);
-        }
-        Ok(())
     }
 
     /// The state, the height, the bits and the share target of the round whose share headers have the parent `q`:
@@ -443,7 +381,7 @@ impl ChainState {
         let models_pp = self.models_at(height.saturating_sub(1)).expect("the tip and its parent keep their states");
         model::verify_block(
             &self.params,
-            self.verify_pow,
+            self.verify_pow.then(|| self.late_shift(block.header.time)),
             block,
             &self.tip().header,
             height + 1,
@@ -687,16 +625,9 @@ impl ChainState {
         for h in 1..self.blocks.len() {
             let p = models.back().expect("the genesis state is present").clone();
             let pp = if h >= 2 { models[models.len() - 2].clone() } else { p.clone() };
-            let next = model::verify_block(
-                &self.params,
-                false,
-                &self.blocks[h],
-                &self.blocks[h - 1].header,
-                h as u32,
-                &p,
-                &pp,
-            )
-            .map_err(ChainError::Proof)?;
+            let next =
+                model::verify_block(&self.params, None, &self.blocks[h], &self.blocks[h - 1].header, h as u32, &p, &pp)
+                    .map_err(ChainError::Proof)?;
             models.push_back(next);
             while models.len() > MODEL_DEPTH as usize + 1 {
                 models.pop_front();

@@ -6,7 +6,7 @@ CPU engine. The whitepaper keeps the protocol and the main results; every number
 
 ## 1. Kinds of results
 
-- A **simulation** runs a model of the protocol with the scripts of `tools/` (sections 2 and 3).
+- A **simulation** runs a model of the protocol with the scripts of `tools/` (sections 2, 3 and 9).
 - A **measurement on the node software** runs the code of this repository: nodes with their peer-to-peer layer and work
   service, the chain rules and the model, with miners simulated by a program that uses the work service as a real miner
   does (sections 4 and 5).
@@ -340,3 +340,71 @@ of `neb-pow/build.rs`), which is why the ratio is larger on Linux. The column "w
 miner runs it (reference verification of hits and one audit in 4,096 attempts); it is within the noise of the plain sparse
 engine, whose repetitions differ by up to 10% on 32 threads. These rates belong to this machine; other processors, GPUs and
 energy per attempt were not measured.
+
+## 9. Simulation: late blocks
+
+The target of a block comes from the time of its parent (`spec/node.md` section 6.2), so the first block after a drop of
+the hashrate is still at the difficulty of the miners that left. `tools/late_blocks.py` compares three rules on one model
+of the chain: 60 s spacing, half-life 600 s, the median of 11 times, times at most 120 s ahead, and mining as a Poisson
+process sampled exactly between the times at which a rate changes.
+
+- **parent**: the target of `bits`, whatever the time of the block.
+- **own**: the target is computed from the time of the block itself instead of the time of its parent.
+- **late**: the late rule of `spec/node.md` section 6.2, the target of `bits` doubled at 900 s after the newest of the
+  last 11 block times and once more every 120 s, at most 5 times.
+
+```
+python tools/late_blocks.py                      # the three tables below
+python tools/late_blocks.py --after 600          # a late rule that starts at 600 s
+python tools/late_blocks.py --window 1           # a delay counted from the time of the parent alone
+```
+
+**Steady hashrate**, 1,000,000 blocks: the gaps between blocks.
+
+| rule | mean | 99% | longest | over 5 minutes | over 15 minutes |
+|---|---|---|---|---|---|
+| parent | 60.0 s | 290 s | 972 s | 0.88% | 0.0004% |
+| own | 60.0 s | 265 s | 677 s | 0.53% | none |
+| late | 60.0 s | 290 s | 976 s | 0.87% | 0.0003% |
+
+**Hashrate divided at once**, 5,000 runs per row: minutes to the next block.
+
+| divided by | rule | mean | 90% | 99% | longest |
+|---|---|---|---|---|---|
+| 5 | parent | 5.1 | 11.9 | 24.4 | 43.1 |
+| 5 | own | 4.0 | 8.8 | 14.5 | 20.6 |
+| 5 | late | 4.9 | 11.8 | 17.6 | 20.0 |
+| 10 | parent | 10.2 | 23.8 | 48.8 | 86.2 |
+| 10 | own | 6.8 | 14.2 | 21.6 | 28.8 |
+| 10 | late | 8.3 | 17.4 | 20.6 | 22.8 |
+| 100 | parent | 101.7 | 238.2 | 487.7 | 861.6 |
+| 100 | own | 25.2 | 41.5 | 51.5 | 60.1 |
+| 100 | late | 20.5 | 27.3 | 35.0 | 43.6 |
+
+**A miner that dates blocks falsely**, 4,000,000 blocks per cell: the share of the blocks it wins over its share of the
+hashrate, minus one. "Ahead" dates its attempts 120 s ahead of its clock; "own blocks early" also dates the blocks it
+finds as early as the median rule allows. The noise is one standard deviation.
+
+| rule | miner | ahead | ahead, own blocks early | noise |
+|---|---|---|---|---|
+| parent | 10% | -0.10% | -0.10% | 0.15% |
+| parent | 30% | 0.00% | 0.00% | 0.08% |
+| own | 10% | +12.97% | +12.97% | 0.15% |
+| own | 30% | +9.98% | +9.98% | 0.08% |
+| late | 10% | +0.10% | -0.08% | 0.15% |
+| late | 30% | 0.00% | +0.09% | 0.08% |
+
+The rule "own" shortens every wait and pays a clock that runs ahead: `2^(120/600)` is 1.149, so an attempt dated 120 s
+ahead meets a target 15% easier at every block. The late rule changes nothing below 15 minutes, which is why its steady
+rows and its 90% column for a hashrate divided by 5 are those of "parent"; it bounds the long waits, and the gains of the
+miner that dates blocks falsely stay near the noise. A run of 24,000,000 blocks on other seeds, for the miner of 30% that
+also dates its own blocks early, gives +0.06% under the late rule and +0.02% under "parent", with a noise of 0.03%. A gap
+of 15 to 20 minutes is shortened by little: the first doubling comes at 15 minutes and the fifth at 23.
+
+Two choices of the rule come from this script. With `--after 600` the miner of 30% that also dates its own blocks early
+gains 0.53%. With `--window 1`, which counts the delay from the time of the parent alone instead of the newest of 11
+times, it gains 2.62% and the miner of 10% gains 0.70%: a block dated early brings the limit closer for the block after
+it.
+
+This is a model of the difficulty rule alone, with one honest miner and one that deviates. It has no network delay and
+no competing branch, so it does not measure orphaned blocks.

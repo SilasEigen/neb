@@ -307,7 +307,8 @@ pub fn replay(fx: &ChainFixture, params: &ChainParams) -> Result<ReplayReport, S
             nonce: 0,
         });
         let block = Block { header: fb.header, txs: Vec::new(), shares: fb.list.clone() };
-        let new = verify_block(params, true, &block, &parent_header, h, &models_p, &models_pp)
+        // The blocks of a recorded chain meet the target of their bits: none is checked as a late block.
+        let new = verify_block(params, Some(0), &block, &parent_header, h, &models_p, &models_pp)
             .map_err(|e| format!("{tag}: {e}"))?;
         if new[t].hashes() != (fb.weights_hash, fb.residual_hash) {
             return Err(format!("{tag}: the state hashes differ from the fixture"));
@@ -419,7 +420,7 @@ pub fn generate_stress(
             }
         }
         let block = Block { header, txs: Vec::new(), shares: list.clone() };
-        let new = verify_block(params, true, &block, &prev, h, &models_p, &models_pp)
+        let new = verify_block(params, Some(0), &block, &prev, h, &models_p, &models_pp)
             .map_err(|e| format!("block {h}: {e}"))?;
         let loss = if list.is_empty() {
             None
@@ -492,7 +493,7 @@ pub fn generate_pools(
         }
         let (pool, header) = won.expect("the scan runs until a solution");
         let block = Block { header, txs: Vec::new(), shares: list.clone() };
-        let new = verify_block(params, true, &block, &prev, h, &models_p, &models_pp)
+        let new = verify_block(params, Some(0), &block, &prev, h, &models_p, &models_pp)
             .map_err(|e| format!("block {h}: {e}"))?;
         let loss = if list.is_empty() {
             None

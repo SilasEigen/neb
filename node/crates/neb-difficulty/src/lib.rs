@@ -17,6 +17,9 @@
 //! Precondition carried over from the reference: the anchor target is at most
 //! the pow limit, and abs(time_diff - spacing * height_diff) < 2^47, which
 //! keeps the 16.16 fixed-point exponent inside an i64.
+//!
+//! A block dated long after the blocks before it meets an easier target than
+//! that of its `bits` (`late_shift`).
 
 use neb_block::{Target, TargetError};
 
@@ -290,9 +293,72 @@ impl Params {
     }
 }
 
+/// A block dated at least this many seconds after the newest of the eleven
+/// block times before it is late (spec/node.md section 6.2): 15 spacings.
+pub const LATE_AFTER: u32 = 900;
+/// The target of a late block doubles once more each time this many seconds
+/// pass.
+pub const LATE_STEP: u32 = 120;
+/// The most doublings a late block gets: 2^5 is the ratio of the share target
+/// to the target of `bits`, so a late block is never easier than a share.
+pub const LATE_MAX_SHIFT: u32 = 5;
+
+/// How many times the target of a block dated `time` is doubled, when the
+/// newest of the eleven block times before it is `newest`: 0 below
+/// `LATE_AFTER` seconds, then 1, and one more per `LATE_STEP` seconds up to
+/// `LATE_MAX_SHIFT`. A block dated before `newest` is not late.
+pub fn late_shift(newest: u32, time: u32) -> u32 {
+    match time.checked_sub(newest) {
+        Some(late) if late >= LATE_AFTER => (1 + (late - LATE_AFTER) / LATE_STEP).min(LATE_MAX_SHIFT),
+        _ => 0,
+    }
+}
+
+/// The first time after `time` whose `late_shift` is larger, `None` when the
+/// shift of `time` is already the largest or that time does not fit a u32.
+pub fn late_next_step(newest: u32, time: u32) -> Option<u32> {
+    let shift = late_shift(newest, time);
+    if shift >= LATE_MAX_SHIFT {
+        return None;
+    }
+    newest.checked_add(LATE_AFTER)?.checked_add(shift * LATE_STEP)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The shift is 0 up to 899 s, 1 at 900 s, and one more every 120 s up to 5.
+    #[test]
+    fn late_shift_steps() {
+        let t0 = 1_800_000_000;
+        for (late, shift) in [(0, 0), (60, 0), (899, 0), (900, 1), (1019, 1), (1020, 2), (1140, 3), (1260, 4)] {
+            assert_eq!(late_shift(t0, t0 + late), shift, "{late} s");
+        }
+        assert_eq!((late_shift(t0, t0 + 1379), late_shift(t0, t0 + 1380)), (4, 5));
+        assert_eq!((late_shift(t0, t0 + 86_400), late_shift(0, u32::MAX)), (5, 5));
+        // A block dated before the newest time is not late.
+        assert_eq!((late_shift(t0, t0 - 1), late_shift(u32::MAX, 0)), (0, 0));
+    }
+
+    // Over every second of a late round: the shift never decreases, and it changes exactly at the times that
+    // `late_next_step` gives.
+    #[test]
+    fn late_next_step_is_where_the_shift_changes() {
+        let t0 = 1_800_000_000;
+        let mut next = late_next_step(t0, t0);
+        assert_eq!(next, Some(t0 + LATE_AFTER));
+        for time in t0 + 1..t0 + 2000 {
+            let (before, here) = (late_shift(t0, time - 1), late_shift(t0, time));
+            assert_eq!(here != before, next == Some(time), "at {} s", time - t0);
+            assert!(here >= before && here <= before + 1);
+            next = late_next_step(t0, time);
+            assert!(next.is_none_or(|n| n > time && late_shift(t0, n) == here + 1 && late_shift(t0, n - 1) == here));
+        }
+        assert_eq!(late_next_step(t0, t0 + 2000), None);
+        // Near the end of the u32 range the step may not exist.
+        assert_eq!(late_next_step(u32::MAX - 10, u32::MAX - 5), None);
+    }
 
     fn u256_from_u64(v: u64) -> U256 {
         U256([v, 0, 0, 0])

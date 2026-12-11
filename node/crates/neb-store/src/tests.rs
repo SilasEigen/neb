@@ -286,14 +286,14 @@ fn an_unresolved_store_waits_for_the_chain_of_its_caller() {
         }
     }
     let written = fs::read(&index).unwrap();
-    let store = BlockStore::open_unresolved(&dir).unwrap();
+    let store = BlockStore::open_unresolved(&dir, None).unwrap();
     assert!(!store.needs_chain());
     assert_eq!(store.chain_blocks().unwrap(), blocks);
     drop(store);
     assert_eq!(fs::read(&index).unwrap(), written);
 
     fs::remove_file(&index).unwrap();
-    let mut store = BlockStore::open_unresolved(&dir).unwrap();
+    let mut store = BlockStore::open_unresolved(&dir, None).unwrap();
     assert!(store.needs_chain());
     assert!(store.chain_ids().is_empty());
     assert!(fs::read(&index).unwrap().is_empty(), "no chain is written before the caller names one");
@@ -391,5 +391,44 @@ fn missing_index_on_an_empty_store_is_fine() {
     assert_eq!(store.height(), 0);
     assert!(store.chain_blocks().unwrap().is_empty());
     drop(store);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+// A late block (spec/node.md section 6.2) counts the work of the target its ticket had to meet: in the index, on a
+// reopen and in the tips of a rebuild. A store opened without the rule does not accept that index.
+#[test]
+fn a_late_block_counts_the_work_of_its_eased_target() {
+    let dir = temp_dir("late");
+    let (t0, bits) = (1_800_000_000u32, 0xC280_0000u32);
+    let coinbase = |h| vec![demo::coinbase(h, demo::MINER_LOCK, demo::PROJECT_LOCK, 19 * 100_000_000)];
+    let genesis = demo::genesis(t0);
+    let first = demo::block(genesis.id(), t0 + 60, bits, 1, coinbase(1));
+    // 1020 s after the newest time before it: two doublings from height 2 on.
+    let late = demo::block(first.id(), t0 + 60 + 1020, bits, 2, coinbase(2));
+    let on_time = demo::block(first.id(), t0 + 120, bits, 3, coinbase(2));
+    let full = Work::of_bits(bits).unwrap();
+    let eased = Work::of_target(&proof_target(bits, 2).unwrap());
+    assert!(eased < full);
+    {
+        let mut store = BlockStore::open_unresolved(&dir, Some(2)).unwrap();
+        for block in [&genesis, &first, &late] {
+            store.connect(block).unwrap();
+        }
+        store.put_block(&on_time).unwrap();
+        // The block on time is the heavier tip, though it is not the chain of the index.
+        let tips = store.candidate_tips().unwrap();
+        assert_eq!(tips, [(on_time.id(), full + full + full), (late.id(), full + full + eased)]);
+    }
+    let store = BlockStore::open_unresolved(&dir, Some(2)).unwrap();
+    assert!(!store.needs_chain(), "the index holds the work the store computes again");
+    assert_eq!(store.chain_ids(), [genesis.id(), first.id(), late.id()]);
+    let blocks: BTreeMap<[u8; 32], Block> = store.all_blocks().map(|b| (b.id(), b.clone())).collect();
+    drop(store);
+    // The rule starts at a height: below it, and without it, the block counts the work of its bits.
+    for from in [None, Some(3)] {
+        assert_eq!(cumulative_work(&blocks, from).unwrap()[&late.id()], full + full + full);
+        assert!(BlockStore::open_unresolved(&dir, from).unwrap().needs_chain());
+    }
+    assert_eq!(cumulative_work(&blocks, Some(2)).unwrap()[&late.id()], full + full + eased);
     fs::remove_dir_all(&dir).unwrap();
 }

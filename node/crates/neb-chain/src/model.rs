@@ -14,6 +14,7 @@ use neb_block::{Header, Target, TargetError};
 use neb_pow::shares::{Arch, Dataset, GradSum, Model, ShareBuffers, SharedDataset, combined_ticket};
 
 use crate::block::{Block, ShareRecord, check_shares_list};
+use crate::header::proof_target;
 use crate::state::{ChainParams, Upgrade};
 use crate::tx::Transaction;
 
@@ -232,11 +233,15 @@ pub fn share_key(record: &ShareRecord, parent: [u8; 32], bits: u32) -> [u8; 32] 
 /// when the parent is the genesis block (the block has height 1). Order: list
 /// shape, then the one ticket of the block, then one ticket per share (at most
 /// 256), so an invalid block is rejected as early and as cheaply as possible.
-/// With `check` false the targets are not compared (tests of the other rules);
-/// the gradients are still summed.
+///
+/// `late` is the late shift of the block, 0 for a block that is not late
+/// (`header::late_shift_of`, spec/node.md section 6.2): its ticket must meet
+/// `header::proof_target`. With `None` the targets are not compared (tests of
+/// the other rules, and replays of blocks that were checked); the gradients
+/// are still summed.
 pub fn verify_block(
     params: &ChainParams,
-    check: bool,
+    late: Option<u32>,
     block: &Block,
     parent: &Header,
     height: u32,
@@ -253,8 +258,9 @@ pub fn verify_block(
     }
     // The key of the block is its id; its ticket uses the model of its slot in the state of the parent, and the
     // dataset of its height (an upgrade changes the dataset of a slot from a height on).
-    if check {
-        let target = Target::from_bits(block.header.bits).map_err(|_| ProofError::Shape("bits"))?;
+    let check = late.is_some();
+    if let Some(shift) = late {
+        let target = proof_target(block.header.bits, shift).map_err(|_| ProofError::Shape("bits"))?;
         if !target.admits(&attempt_ticket(params, &mut ShareBuffers::new(), height, models_p, &block.id())) {
             return Err(ProofError::BadPow);
         }

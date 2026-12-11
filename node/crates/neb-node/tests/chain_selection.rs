@@ -376,3 +376,64 @@ fn open_refuses_a_store_with_a_block_without_parent() {
     assert!(matches!(opened, Err(neb_node::NodeError::Store(_))));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+// A late block meets an easier target (spec/node.md section 6.2) and counts the work of that target: a block on time
+// on the same parent replaces it, the late block does not replace a block on time, and a restart gives the same
+// chain from the store.
+#[test]
+fn a_late_block_counts_less_work_than_a_block_on_time() {
+    let mut net = test_network();
+    net.chain.late_from = Some(6);
+    let open = |dir: &Path| {
+        Node::open(NodeConfig { network: net.clone(), data_dir: dir.to_path_buf(), verify_pow: false }).expect("node")
+    };
+    let base = build_from_genesis(&net, 5, steady_time, 7000);
+    let (parent, parent_time) = (base[4].id(), steady_time(5));
+    let bits = net.chain.difficulty.next_bits(5, parent_time).expect("difficulty");
+    let late = demo::block(parent, parent_time + 900, bits, 7100, vec![coinbase(6)]);
+    let on_time = demo::block(parent, steady_time(6), bits, 7200, vec![coinbase(6)]);
+    assert_eq!(late.header.bits, on_time.header.bits);
+
+    // The late block first: it extends the tip, then the block on time replaces it with more work.
+    let dir = temp_dir("late-first");
+    let node = open(&dir);
+    for block in &base {
+        node.accept_block(block.clone()).expect("connect");
+    }
+    assert!(matches!(node.accept_block(late.clone()), Ok(BlockOutcome::Connected { height: 6 })));
+    let outcome = node.accept_block(on_time.clone()).expect("accept");
+    assert!(matches!(outcome, BlockOutcome::Reorged { .. }), "got {outcome:?}");
+    assert_eq!(node.tip_id(), on_time.id());
+    // One block on the late one outweighs the block on time: the store then holds a late block on its best chain,
+    // and a restart computes the same work from it.
+    let more = build_on(&net, late.id(), late.header.time, 7..=7, 7300, coinbase);
+    let outcome = node.accept_block(more[0].clone()).expect("accept");
+    assert!(matches!(outcome, BlockOutcome::Reorged { .. }), "got {outcome:?}");
+    assert_eq!((node.height(), node.tip_id()), (7, more[0].id()));
+    drop(node);
+    let node = open(&dir);
+    assert_eq!((node.height(), node.tip_id()), (7, more[0].id()));
+    drop(node);
+    fs::remove_dir_all(&dir).unwrap();
+
+    // The block on time first: the late block stays a side branch. Before the height of the rule both blocks count
+    // the same work, so the second one never moves the tip.
+    for (tag, from, first, second) in [
+        ("late-second", Some(6), &on_time, &late),
+        ("late-off", Some(7), &late, &on_time),
+        ("late-none", None, &late, &on_time),
+    ] {
+        net.chain.late_from = from;
+        let dir = temp_dir(tag);
+        let node =
+            Node::open(NodeConfig { network: net.clone(), data_dir: dir.clone(), verify_pow: false }).expect("node");
+        for block in base.iter().chain([first]) {
+            node.accept_block(block.clone()).expect("connect");
+        }
+        let outcome = node.accept_block(second.clone()).expect("accept");
+        assert!(matches!(outcome, BlockOutcome::Side { .. }), "{tag}: got {outcome:?}");
+        assert_eq!(node.tip_id(), first.id(), "{tag}");
+        drop(node);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -142,6 +142,7 @@ impl ChainState {
         for position in levels.iter().flatten() {
             out.extend_from_slice(&position.to_le_bytes());
         }
+        self.locks.put(self.undos[self.undos.len() - kept..].iter().map(|u| &u.locks), out);
         let hash = blake3::hash(out);
         out.extend_from_slice(hash.as_bytes());
     }
@@ -197,7 +198,8 @@ impl ChainState {
             for _ in 0..count(&mut r, 36)? {
                 created.push(outpoint(&mut r)?);
             }
-            undos.push(Undo { spent, created, coinbase_out: u128_of(&mut r)?, fees: u128_of(&mut r)? });
+            let (coinbase_out, fees) = (u128_of(&mut r)?, u128_of(&mut r)?);
+            undos.push(Undo { spent, created, coinbase_out, fees, locks: Vec::new() });
         }
         if undos.len() > height as usize {
             return Err("more undo records than blocks".into());
@@ -231,6 +233,10 @@ impl ChainState {
             }
             models.push_back(Arc::from(level));
         }
+        let (locks, lock_undos) = super::locks::Locks::read(&mut r, undos.len())?;
+        for (undo, record) in undos.iter_mut().zip(lock_undos) {
+            undo.locks = record;
+        }
         r.expect_done().map_err(|e| e.to_string())?;
         Ok(ChainState {
             params,
@@ -240,6 +246,7 @@ impl ChainState {
             undos,
             models,
             utxos,
+            locks,
             unspent_total,
             coinbase_total,
             fees_total,

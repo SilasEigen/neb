@@ -9,12 +9,16 @@
 //! pool is full, a transaction of a higher fee rate evicts the lowest ones;
 //! candidates are ordered by fee rate. Iteration uses ordered maps and a txid
 //! tie-break, so templates are deterministic.
+//!
+//! From the height of spec/pq-locks.md on, a transaction can stop being valid without any of its inputs being
+//! spent: a block changed the key of one of its locks. Such a transaction is left out of a template, and
+//! `drop_stale` removes it so the outputs it names can be spent by another one.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use neb_chain::OutPoint;
 use neb_chain::state::{COINBASE_MATURITY, ChainState};
-use neb_chain::tx::{LOCK_MULTISIG, LOCK_SINGLE, MAX_INPUTS, MAX_OUTPUTS, MAX_TX_BYTES, Transaction};
+use neb_chain::tx::{MAX_INPUTS, MAX_OUTPUTS, MAX_TX_BYTES, Transaction, TxOut, lock_type_ok};
 
 /// Limit of serialised transaction bytes held: 300 MiB (spec/node.md section
 /// 8.3).
@@ -34,6 +38,13 @@ pub const MIN_OUTPUT: u64 = (41 + 133) * 3 * MIN_FEE_PER_BYTE;
 /// pool orders and evicts by.
 fn fee_rate(fee: u64, bytes: usize) -> u128 {
     fee as u128 * 1_000_000 / bytes.max(1) as u128
+}
+
+/// Whether the witness forms of `tx`, which spends `spent`, fit the lock states of the tip of `state` for the next
+/// block (spec/pq-locks.md section 6); `Err` names the input and the reason. Signatures and proofs are not
+/// checked.
+fn forms_fit(state: &ChainState, tx: &Transaction, spent: &[TxOut]) -> Result<(), (usize, String)> {
+    tx.check_forms(spent, state.pq_next(), state.height() + 1, |lock| state.lock_state(lock)).map(|_| ())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -143,8 +154,9 @@ impl Mempool {
     /// Checks a transaction against the tip of `state` and the mempool, then
     /// adds it; returns the fee in base units. Order: shape, duplicate and
     /// size, which cost nothing, then per input the lookup and maturity (for
-    /// the next block), the fee and the room in the pool, and last the
-    /// signatures, which are the expensive step. When the pool is full, the
+    /// the next block), the fee and the room in the pool, the witness forms
+    /// against the lock states, and last the signatures and the proofs,
+    /// which are the expensive step. When the pool is full, the
     /// transactions of the lowest fee rates leave it if the new one pays a
     /// higher rate than each of them.
     pub fn accept(&mut self, state: &ChainState, tx: &Transaction) -> Result<u64, MempoolError> {
@@ -169,8 +181,10 @@ impl Mempool {
             return Err(MempoolError::Duplicate(id));
         }
         let next_height = state.height() + 1;
+        let pq = state.pq_next();
         let mut sum_in: u128 = 0;
         let mut spent_here: Vec<OutPoint> = Vec::new();
+        let mut outs: Vec<TxOut> = Vec::with_capacity(tx.inputs.len());
         for input in &tx.inputs {
             let op = OutPoint { txid: input.prev_txid, index: input.prev_index };
             if spent_here.contains(&op) || self.spent.contains_key(&op) {
@@ -182,12 +196,13 @@ impl Mempool {
             }
             spent_here.push(op);
             sum_in += utxo.amount as u128;
+            outs.push(utxo.as_txout());
         }
         for out in &tx.outputs {
             if out.amount == 0 {
                 return Err(MempoolError::Shape("zero-amount output"));
             }
-            if out.lock_type != LOCK_SINGLE && out.lock_type != LOCK_MULTISIG {
+            if !lock_type_ok(out.lock_type, pq) {
                 return Err(MempoolError::Shape("unknown lock type"));
             }
             if out.amount < MIN_OUTPUT {
@@ -204,11 +219,9 @@ impl Mempool {
         }
         let rate = fee_rate(fee, bytes);
         let evict = self.room_for(bytes, rate).ok_or(MempoolError::Full)?;
-        for (index, op) in spent_here.iter().enumerate() {
-            let utxo = state.utxo(op).expect("looked up above");
-            tx.check_witness(&state.chain_id, index as u32, &utxo.as_txout())
-                .map_err(|why| MempoolError::Witness { index, why })?;
-        }
+        let refused = |(index, why)| MempoolError::Witness { index, why };
+        forms_fit(state, tx, &outs).map_err(refused)?;
+        tx.check_proofs(&state.chain_id, &outs, pq).map_err(refused)?;
         for old in evict {
             self.drop_tx(&old);
         }
@@ -261,8 +274,9 @@ impl Mempool {
     /// transaction that does not fit is skipped, a smaller one may follow).
     /// Transactions whose inputs left the UTXO set (after a block connects) are
     /// left out, and so are those that spend a coinbase output the next block
-    /// cannot spend yet (after a reorganisation to a shorter chain). Signatures
-    /// are not rechecked.
+    /// cannot spend yet (after a reorganisation to a shorter chain), and
+    /// those whose witness forms no longer fit the state of their locks.
+    /// Signatures and proofs are not rechecked.
     pub fn candidates(&self, state: &ChainState, budget: usize) -> Vec<Transaction> {
         let next_height = state.height() + 1;
         let mut with_fee: Vec<(u128, [u8; 32], &Transaction)> = self
@@ -270,6 +284,7 @@ impl Mempool {
             .values()
             .filter_map(|tx| {
                 let mut sum_in: u128 = 0;
+                let mut outs: Vec<TxOut> = Vec::with_capacity(tx.inputs.len());
                 for input in &tx.inputs {
                     let op = OutPoint { txid: input.prev_txid, index: input.prev_index };
                     let utxo = state.utxo(&op)?;
@@ -277,7 +292,9 @@ impl Mempool {
                         return None;
                     }
                     sum_in += utxo.amount as u128;
+                    outs.push(utxo.as_txout());
                 }
+                forms_fit(state, tx, &outs).ok()?;
                 let sum_out: u128 = tx.outputs.iter().map(|o| o.amount as u128).sum();
                 let fee = sum_in.saturating_sub(sum_out).min(u64::MAX as u128) as u64;
                 Some((fee_rate(fee, tx.encode().len()), tx.txid(), tx))
@@ -294,6 +311,29 @@ impl Mempool {
             }
         }
         chosen
+    }
+
+    /// Removes the transactions whose inputs are all unspent but whose witness forms no longer fit the state of
+    /// their locks at the tip of `state`: no block can hold them, and they would keep their inputs from any other
+    /// transaction. Nothing to do below the height of spec/pq-locks.md.
+    pub fn drop_stale(&mut self, state: &ChainState) {
+        if !state.pq_next() {
+            return;
+        }
+        // Scans the whole pool after each block; an index of the pool by lock replaces it if this shows in a profile.
+        let outputs = |tx: &Transaction| -> Option<Vec<TxOut>> {
+            let of = |i: &neb_chain::tx::TxIn| OutPoint { txid: i.prev_txid, index: i.prev_index };
+            tx.inputs.iter().map(|i| state.utxo(&of(i)).map(|u| u.as_txout())).collect()
+        };
+        let stale: Vec<[u8; 32]> = self
+            .txs
+            .iter()
+            .filter(|(_, tx)| outputs(tx).is_some_and(|outs| forms_fit(state, tx, &outs).is_err()))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in stale {
+            self.drop_tx(&id);
+        }
     }
 
     /// Removes the transactions of a connected block and every mempool

@@ -6,9 +6,14 @@
 
 use std::path::{Path, PathBuf};
 
+use neb_chain::LockState;
+use neb_chain::keys::{ALG_ED25519_ML_DSA, ALG_SLH_DSA};
+use neb_chain::tx::{LOCK_KEYED, LOCK_SINGLE};
 use neb_wallet::display::{Look, Row};
+use neb_wallet::pq::{self, PqKeys, Signer};
 use neb_wallet::wallet::WalletKey;
-use neb_wallet::{ADDRESS_PREFIX, Wallet, decode_address, format_amount, parse_amount, pay, scan};
+use neb_wallet::{ADDRESS_PREFIX, RpcClient, Wallet, decode_address, decode_recipient, encode_keyed_address};
+use neb_wallet::{format_amount, parse_amount, pay_with, scan};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -37,12 +42,26 @@ fn usage() -> String {
        send ADDRESS AMOUNT send coins to a neb1 address; more ADDRESS AMOUNT pairs pay\n\
                            several addresses with one transaction\n\
      \n\
+     on a network with key locks:\n\
+       pq-address [slh-dsa] print the address of the first key that an Ed25519 signature and\n\
+                           an ML-DSA-65 signature spend together, or with slh-dsa the one\n\
+                           that an SLH-DSA signature spends\n\
+       close               close the first address to Ed25519 signatures; a key is attached\n\
+                           to it 100 blocks later, and nothing leaves it in between\n\
+       attach [slh-dsa]    give the closed address its Ed25519 and ML-DSA-65 key pair, or\n\
+                           its SLH-DSA key\n\
+                           once --key-on-this-network-only is added: an attach publishes the\n\
+                           Ed25519 signing key of the address, so never attach a key that\n\
+                           holds coins on another network\n\
+     \n\
      defaults: --wallet wallet.txt --rpc http://127.0.0.1:8432\n\
      The password is asked on the terminal, or read from NEB_WALLET_PASSWORD."
         .to_string()
 }
 
 const PASSWORD_ENV: &str = "NEB_WALLET_PASSWORD";
+/// What `attach` asks for before it publishes the signing scalar of a key.
+const CONFIRM_ATTACH: &str = "--key-on-this-network-only";
 
 /// Opens the wallet file, asking for the password when the file is encrypted.
 fn open(path: &Path) -> Result<Wallet, String> {
@@ -167,12 +186,93 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("{}", lock.iter().map(|b| format!("{b:02x}")).collect::<String>());
             Ok(())
         }
+        "pq-address" => {
+            let wallet = open(&wallet_path)?;
+            let key = wallet.keys.first().ok_or("wallet has no keys")?;
+            let keys = PqKeys::of(&key.secret, &chain_id(&RpcClient::new(rpc_url.clone())?)?);
+            let lock = match args.get(i + 1).map(String::as_str) {
+                None => keys.pair_lock,
+                Some("slh-dsa") => keys.slh_dsa_lock,
+                Some(other) => return Err(format!("unknown kind of address {other}")),
+            };
+            println!("{}", encode_keyed_address(ADDRESS_PREFIX, &lock));
+            Ok(())
+        }
+        "close" | "attach" => {
+            let rest: Vec<&str> = args[i + 1..].iter().map(String::as_str).collect();
+            let (alg, confirmed) = match (command, &rest[..]) {
+                (_, []) => (ALG_ED25519_ML_DSA, false),
+                ("attach", ["slh-dsa"]) => (ALG_SLH_DSA, false),
+                ("attach", [CONFIRM_ATTACH]) => (ALG_ED25519_ML_DSA, true),
+                ("attach", ["slh-dsa", CONFIRM_ATTACH]) => (ALG_SLH_DSA, true),
+                (_, [other, ..]) => return Err(format!("unknown argument {other}")),
+            };
+            // An attach publishes the signing scalar of the Ed25519 key (spec/pq-locks.md section 6.2): safe on
+            // the network where the address is closed, and nowhere else.
+            if command == "attach" && !confirmed {
+                return Err(format!(
+                    "attach publishes the Ed25519 signing key of this address. The address is closed on this network, so nothing can be taken from it here. On any other network where the same key holds coins, anyone could then spend them. If this key is used on this network only, run the command again with {CONFIRM_ATTACH}"
+                ));
+            }
+            let wallet = open(&wallet_path)?;
+            let key = wallet.keys.first().ok_or("wallet has no keys")?;
+            let client = RpcClient::new(rpc_url.clone())?;
+            let chain_id = chain_id(&client)?;
+            let scan = scan(&client, &wallet).map_err(|e| e.to_string())?;
+            let next = scan.tip_height + 1;
+            let lock = (LOCK_SINGLE, key.lock_data);
+            // the largest output of the address pays the fee and goes back to the address
+            let utxo = scan
+                .utxos
+                .iter()
+                .filter(|u| (u.lock_type, u.lock_data) == lock && u.mature(next))
+                .max_by_key(|u| u.amount)
+                .ok_or("the address holds no output to spend")?;
+            let state = pq::lock_state(&client, &lock).map_err(|e| e.to_string())?;
+            let tx = match (command, state) {
+                ("close", None) => pq::close(key, utxo, &chain_id),
+                ("close", Some(_)) => return Err("the address is already closed".into()),
+                ("attach", Some(LockState::Closed(at))) if next >= at + 100 => {
+                    pq::attach(key, utxo, &chain_id, &PqKeys::of(&key.secret, &chain_id).commit(alg))
+                }
+                ("attach", Some(LockState::Closed(at))) => {
+                    return Err(format!(
+                        "the address was closed in block {at}: a key is attached from block {}",
+                        at + 100
+                    ));
+                }
+                ("attach", None) => return Err("the address is open: run `close` first".into()),
+                _ => return Err("the address already has a key".into()),
+            }
+            .map_err(|e| e.to_string())?;
+            let txid = client.send_raw_transaction(&hex(&tx.encode()))?;
+            println!("address  {}", key.address);
+            println!("fee      {} NEB", format_amount(utxo.amount - tx.outputs[0].amount));
+            println!("txid     {txid}");
+            Ok(())
+        }
         "balance" => {
             let wallet = open(&wallet_path)?;
             let client = neb_wallet::RpcClient::new(rpc_url.clone())?;
             let scan = scan(&client, &wallet).map_err(|e| e.to_string())?;
             let next = scan.tip_height + 1;
             let mut rows = Vec::new();
+            // the type 3 addresses of a key are listed when they hold something
+            let chain_id = chain_id(&client)?;
+            for keys in wallet.keys.iter().map(|k| PqKeys::of(&k.secret, &chain_id)) {
+                for lock in [keys.pair_lock, keys.slh_dsa_lock] {
+                    let held: u64 = scan
+                        .utxos
+                        .iter()
+                        .filter(|u| (u.lock_type, u.lock_data) == (LOCK_KEYED, lock))
+                        .map(|u| u.amount)
+                        .sum();
+                    if held > 0 {
+                        let address = encode_keyed_address(ADDRESS_PREFIX, &lock);
+                        rows.push(Row { address, confirmed: format_amount(held), immature: None });
+                    }
+                }
+            }
             for key in &wallet.keys {
                 let confirmed: u64 = scan
                     .utxos
@@ -204,7 +304,7 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             let mut payments = Vec::with_capacity(pairs.len() / 2);
             for pair in pairs.chunks(2) {
-                let lock = decode_address(ADDRESS_PREFIX, &pair[0]).map_err(|e| format!("{}: {e}", pair[0]))?;
+                let lock = decode_recipient(ADDRESS_PREFIX, &pair[0]).map_err(|e| format!("{}: {e}", pair[0]))?;
                 let amount = parse_amount(&pair[1]).map_err(|e| format!("{}: {e}", pair[1]))?;
                 payments.push((lock, amount));
             }
@@ -215,11 +315,13 @@ fn run(args: &[String]) -> Result<(), String> {
             // The scan reads blocks only, not the mempool: an output spent by a
             // pending transaction can be selected again, and the node refuses a
             // payment that spends it a second time.
-            // the chain id is the genesis block id (spec/node.md section 5.2)
-            let chain_id_text = client.block_hash(0)?;
-            let chain_id = decode_hex32(&chain_id_text).ok_or("bad genesis hash")?;
+            let chain_id = chain_id(&client)?;
+            // An output of an address that is closed and has no key yet cannot be spent.
+            let signer =
+                Signer::new(&wallet, &client, chain_id, scan.tip_height + 1, &scan.utxos).map_err(|e| e.to_string())?;
+            let utxos: Vec<_> = scan.mature().into_iter().filter(|u| signer.spendable(u)).collect();
             let (tx, selection) =
-                pay(&wallet, &scan.mature(), &payments, &chain_id, change).map_err(|e| e.to_string())?;
+                pay_with(&wallet, &utxos, &payments, &chain_id, change, Some(&signer)).map_err(|e| e.to_string())?;
             let txid = client.send_raw_transaction(&hex(&tx.encode()))?;
             println!("outputs  {}", payments.len());
             println!("inputs   {}", selection.inputs.len());
@@ -234,6 +336,11 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         other => Err(format!("unknown command {other}")),
     }
+}
+
+/// The chain id: the genesis block id (spec/node.md section 5.2).
+fn chain_id(client: &RpcClient) -> Result<[u8; 32], String> {
+    decode_hex32(&client.block_hash(0)?).ok_or_else(|| "bad genesis hash".to_string())
 }
 
 fn hex(bytes: &[u8]) -> String {

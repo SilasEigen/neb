@@ -15,7 +15,7 @@ use std::path::Path;
 use ed25519_dalek::{Signer, SigningKey};
 use neb_chain::state::COINBASE_MATURITY;
 use neb_chain::tx::{LOCK_MULTISIG, LOCK_SINGLE, Transaction, TxIn, TxOut};
-use neb_chain::{Block, OutPoint};
+use neb_chain::{Block, Lock, OutPoint};
 use rand_core::{OsRng, RngCore};
 
 use crate::address::{ADDRESS_PREFIX, AddressError, decode_address, encode_address};
@@ -574,45 +574,55 @@ pub fn build_payment(
     {
         return Err(WalletError::Select(SelectError::ZeroTarget));
     }
-    let mut inputs = Vec::with_capacity(selection.inputs.len());
-    for utxo in &selection.inputs {
-        inputs.push(TxIn { prev_txid: utxo.outpoint.txid, prev_index: utxo.outpoint.index, witness: Vec::new() });
-    }
-    let mut outputs: Vec<TxOut> =
-        payments.iter().map(|&(lock_data, amount)| TxOut { amount, lock_type: LOCK_SINGLE, lock_data }).collect();
-    if selection.change > 0 {
-        outputs.push(TxOut { amount: selection.change, lock_type: LOCK_SINGLE, lock_data: change_lock });
-    }
-    let mut tx = Transaction { version: 1, inputs, outputs };
+    let to: Vec<(Lock, u64)> = payments.iter().map(|&(lock_data, amount)| ((LOCK_SINGLE, lock_data), amount)).collect();
+    let mut tx = unsigned(selection, &to, change_lock);
     // The sighash commits to the txid, which excludes witnesses (spec/node.md
     // section 5.1), so inputs can be signed one after another.
     for (index, utxo) in selection.inputs.iter().enumerate() {
-        let key =
-            wallet.key_for_output(utxo.lock_type, &utxo.lock_data).ok_or(WalletError::MissingKey(utxo.lock_data))?;
-        let spent = utxo.as_txout();
-        let message = tx.sighash(chain_id, index as u32, &spent);
-        let signature = key.signing.sign(&message);
-        let public = key.signing.verifying_key().to_bytes();
-        let witness = if utxo.lock_type == LOCK_MULTISIG {
-            // Witness of a 1-of-1 multisig lock: m (1) || n (1) || public key (32) || key index (0) || signature (64).
-            let mut witness = Vec::with_capacity(99);
-            witness.extend_from_slice(&[1, 1]);
-            witness.extend_from_slice(&public);
-            witness.push(0);
-            witness.extend_from_slice(&signature.to_bytes());
-            witness
-        } else {
-            // Witness of a type 1 lock: public key (32) || signature (64), 96 bytes.
-            let mut witness = Vec::with_capacity(96);
-            witness.extend_from_slice(&public);
-            witness.extend_from_slice(&signature.to_bytes());
-            witness
-        };
-        tx.inputs[index].witness = witness;
-        // The node's verification routine, so an invalid witness is never sent.
-        tx.check_witness(chain_id, index as u32, &spent).map_err(|e| WalletError::Sign(e.to_string()))?;
+        sign_own(wallet, &mut tx, index, utxo, chain_id)?;
     }
     Ok(tx)
+}
+
+/// The transaction of a selection without its witnesses: one output per (lock, amount) of `payments`, then the
+/// change, if any, to the type 1 lock `change_lock`.
+pub(crate) fn unsigned(selection: &Selection, payments: &[(Lock, u64)], change_lock: [u8; 32]) -> Transaction {
+    let input = |u: &OwnedUtxo| TxIn { prev_txid: u.outpoint.txid, prev_index: u.outpoint.index, witness: Vec::new() };
+    let mut outputs: Vec<TxOut> =
+        payments.iter().map(|&((lock_type, lock_data), amount)| TxOut { amount, lock_type, lock_data }).collect();
+    if selection.change > 0 {
+        outputs.push(TxOut { amount: selection.change, lock_type: LOCK_SINGLE, lock_data: change_lock });
+    }
+    Transaction { version: 1, inputs: selection.inputs.iter().map(input).collect(), outputs }
+}
+
+/// Bytes of the witness that `sign_own` gives an input of this lock type.
+pub(crate) fn own_witness_len(lock_type: u8) -> usize {
+    if lock_type == LOCK_MULTISIG { 99 } else { 96 }
+}
+
+/// Gives input `index` of `tx`, which spends `utxo`, its own Ed25519 witness (spec/node.md section 5.2): that of
+/// a type 1 lock, or of the 1-of-1 multisig lock of a wallet key.
+pub(crate) fn sign_own(
+    wallet: &Wallet,
+    tx: &mut Transaction,
+    index: usize,
+    utxo: &OwnedUtxo,
+    chain_id: &[u8; 32],
+) -> Result<(), WalletError> {
+    let key = wallet.key_for_output(utxo.lock_type, &utxo.lock_data).ok_or(WalletError::MissingKey(utxo.lock_data))?;
+    let spent = utxo.as_txout();
+    let signature = key.signing.sign(&tx.sighash(chain_id, index as u32, &spent)).to_bytes();
+    let public = key.signing.verifying_key().to_bytes();
+    tx.inputs[index].witness = if utxo.lock_type == LOCK_MULTISIG {
+        // m (1) || n (1) || public key (32) || key index (0) || signature (64)
+        [&[1, 1][..], &public, &[0], &signature].concat()
+    } else {
+        // public key (32) || signature (64)
+        [&public[..], &signature].concat()
+    };
+    // The node's verification routine, so an invalid witness is never sent.
+    tx.check_witness(chain_id, index as u32, &spent).map_err(|e| WalletError::Sign(e.to_string()))
 }
 
 /// Decodes a recipient address for the wallet's network.

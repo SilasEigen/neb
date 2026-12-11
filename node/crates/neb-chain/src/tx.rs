@@ -27,6 +27,14 @@ pub const MAX_TX_BYTES: usize = 100_000;
 pub const LOCK_SINGLE: u8 = 1;
 /// m-of-n, 1 <= m <= n <= 15; see `check_witness` for the witness layout.
 pub const LOCK_MULTISIG: u8 = 2;
+/// `lock_data = commit(alg, public key)` of the first key of the lock (spec/pq-locks.md section 5); see `auth`
+/// for its witnesses. Valid from `pq_from` on.
+pub const LOCK_KEYED: u8 = 3;
+
+/// Whether an output may carry the lock type `lock_type`, in a block at or above `pq_from` when `pq` is true.
+pub fn lock_type_ok(lock_type: u8, pq: bool) -> bool {
+    lock_type == LOCK_SINGLE || lock_type == LOCK_MULTISIG || (pq && lock_type == LOCK_KEYED)
+}
 
 /// `H(tag, parts...)` of spec/node.md section 3: BLAKE3 over the tag bytes
 /// followed by the parts, without separator. The tags are distinct fixed

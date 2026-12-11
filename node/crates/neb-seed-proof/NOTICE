@@ -1,0 +1,16 @@
+neb-seed-proof
+
+This crate is derived from the `ed25519-pokos` crate of the anza-xyz/cryptography
+repository (experimental/ed25519-pokos, commit b2a1bf0), copyright Anza Maintainers,
+licensed under the Apache License, Version 2.0. See LICENSE-APACHE.
+
+Changes made here:
+- the statement is the RFC 8032 key expansion of a bare 32-byte seed: one SHA-512
+  compression instead of three domain-separated ones;
+- the public output is the first half of the digest only;
+- the payload register, its selectors and the feed-forward reload are removed;
+- the proof is bound to a caller-chosen 32-byte context through the Fiat-Shamir
+  transcript, and the Ed25519 authentication signature is removed;
+- the default settings use a 2^9 blowup and 10 queries;
+- `src/neb.rs` and the attack tests are new.
+Each modified source file carries a notice on its first lines.

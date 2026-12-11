@@ -190,6 +190,7 @@ pub fn chain_params(datasets: Vec<SharedDataset>) -> ChainParams {
         upgrades: UPGRADES.to_vec(),
         combined_from: None,
         late_from: None,
+        pq_from: None,
     }
 }
 

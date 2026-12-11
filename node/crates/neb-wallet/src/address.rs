@@ -5,6 +5,11 @@
 //! witness-version byte: the prefix `neb`, the separator `1`, 52 data
 //! characters (256 bits as 5-bit values, the last 4 bits zero padding) and a
 //! 6-character checksum are the whole address, 62 characters in all.
+//!
+//! The address of a type 3 lock (spec/pq-locks.md section 8) encodes the 33 bytes `0x03 || lock_data` the same
+//! way: 63 characters that start with `neb1q`.
+
+use neb_chain::tx::{LOCK_KEYED, LOCK_SINGLE};
 
 /// Human-readable prefix of the network, lowercase.
 pub const ADDRESS_PREFIX: &str = "neb";
@@ -37,7 +42,7 @@ impl std::fmt::Display for AddressError {
             AddressError::NoSeparator => write!(f, "missing separator"),
             AddressError::BadCharacter(c) => write!(f, "bad character {c}"),
             AddressError::BadChecksum => write!(f, "bad checksum"),
-            AddressError::BadLength => write!(f, "payload is not 32 bytes"),
+            AddressError::BadLength => write!(f, "not the address of a lock this wallet pays"),
             AddressError::BadPadding => write!(f, "bad padding"),
             AddressError::WrongPrefix => write!(f, "wrong address prefix"),
         }
@@ -131,7 +136,16 @@ fn convert_bits(data: &[u8], from: u32, to: u32, pad: bool) -> Option<Vec<u8>> {
 /// Encodes 32 bytes of lock data as a lowercase address. `prefix` must be
 /// lowercase.
 pub fn encode_address(prefix: &str, lock_data: &[u8; 32]) -> String {
-    let data = convert_bits(lock_data, 8, 5, true).expect("8 to 5 conversion");
+    encode(prefix, lock_data)
+}
+
+/// The address of the type 3 lock `lock_data`.
+pub fn encode_keyed_address(prefix: &str, lock_data: &[u8; 32]) -> String {
+    encode(prefix, &[&[LOCK_KEYED][..], lock_data].concat())
+}
+
+fn encode(prefix: &str, payload: &[u8]) -> String {
+    let data = convert_bits(payload, 8, 5, true).expect("8 to 5 conversion");
     let checksum = create_checksum(prefix, &data);
     let mut out = String::with_capacity(prefix.len() + 1 + data.len() + 6);
     out.push_str(prefix);
@@ -148,6 +162,20 @@ pub fn encode_address(prefix: &str, lock_data: &[u8; 32]) -> String {
 /// network is `WrongPrefix`, not `BadChecksum`. The checksum detects any
 /// change of up to 4 characters of an address of this length.
 pub fn decode_address(prefix: &str, text: &str) -> Result<[u8; 32], AddressError> {
+    decode(prefix, text)?.try_into().map_err(|_| AddressError::BadLength)
+}
+
+/// The lock type and the lock data that an address of a type 1 or a type 3 lock names.
+pub fn decode_recipient(prefix: &str, text: &str) -> Result<(u8, [u8; 32]), AddressError> {
+    let bytes = decode(prefix, text)?;
+    match bytes.len() {
+        32 => Ok((LOCK_SINGLE, bytes.try_into().expect("32 bytes"))),
+        33 if bytes[0] == LOCK_KEYED => Ok((LOCK_KEYED, bytes[1..].try_into().expect("32 bytes"))),
+        _ => Err(AddressError::BadLength),
+    }
+}
+
+fn decode(prefix: &str, text: &str) -> Result<Vec<u8>, AddressError> {
     if text.is_empty() {
         return Err(AddressError::Empty);
     }
@@ -176,11 +204,7 @@ pub fn decode_address(prefix: &str, text: &str) -> Result<[u8; 32], AddressError
         return Err(AddressError::BadChecksum);
     }
     values.truncate(values.len() - 6);
-    let bytes = convert_bits(&values, 5, 8, false).ok_or(AddressError::BadPadding)?;
-    if bytes.len() != 32 {
-        return Err(AddressError::BadLength);
-    }
-    Ok(bytes.try_into().unwrap())
+    convert_bits(&values, 5, 8, false).ok_or(AddressError::BadPadding)
 }
 
 #[cfg(test)]
@@ -210,5 +234,20 @@ mod tests {
         let other = encode_address("xxx", &lock);
         assert_eq!(decode_address(ADDRESS_PREFIX, &other), Err(AddressError::WrongPrefix));
         assert!(decode_address(ADDRESS_PREFIX, "neb1").is_err());
+    }
+
+    // The address of a type 3 lock: 63 characters from `neb1q`, which a reader of type 1 addresses refuses.
+    #[test]
+    fn a_type_3_address_names_its_lock_type() {
+        let lock = [0x42u8; 32];
+        let address = encode_keyed_address(ADDRESS_PREFIX, &lock);
+        assert!(address.len() == 63 && address.starts_with("neb1q"), "{address}");
+        assert_eq!(decode_recipient(ADDRESS_PREFIX, &address), Ok((LOCK_KEYED, lock)));
+        assert_eq!(decode_address(ADDRESS_PREFIX, &address), Err(AddressError::BadLength));
+        let type_1 = encode_address(ADDRESS_PREFIX, &lock);
+        assert_eq!(decode_recipient(ADDRESS_PREFIX, &type_1), Ok((LOCK_SINGLE, lock)));
+        // 33 bytes that start with another byte are no address.
+        let other = encode(ADDRESS_PREFIX, &[&[4u8][..], &lock].concat());
+        assert_eq!(decode_recipient(ADDRESS_PREFIX, &other), Err(AddressError::BadLength));
     }
 }

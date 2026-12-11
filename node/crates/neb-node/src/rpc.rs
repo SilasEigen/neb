@@ -314,6 +314,8 @@ fn dispatch(node: &Node, request: &Value) -> Result<Value, RpcError> {
             map.insert("bits".to_string(), Value::Number(bits as i64));
             map.insert("weightshash".to_string(), Value::String(hex(&node.weights_hash())));
             map.insert("slots".to_string(), Value::Number(net.chain.slots() as i64));
+            // whether the next block may carry the locks and witnesses of spec/pq-locks.md
+            map.insert("keylocks".to_string(), Value::Bool(net.chain.pq_at(node.height() + 1)));
             map.insert("workport".to_string(), Value::Number(net.work_port as i64));
             map.insert("p2pport".to_string(), Value::Number(net.p2p_port as i64));
             Ok(Value::Object(map))
@@ -362,6 +364,8 @@ fn dispatch(node: &Node, request: &Value) -> Result<Value, RpcError> {
         }
         // The unspent outputs of the best chain with that lock data, for a wallet that keeps no copy of the chain.
         "getutxos" => rpc_chain::getutxos(node, params),
+        // The key that spends a lock now, for a wallet (spec/pq-locks.md section 5).
+        "getlock" => rpc_chain::getlock(node, params),
         // Mempool admission only (spec/node.md section 6.4); the node announces
         // the transaction to its peers.
         "sendrawtransaction" => {

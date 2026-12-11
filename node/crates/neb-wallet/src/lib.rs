@@ -9,17 +9,21 @@
 //! The wallet recognises, signs and spends outputs with a type 1 (single-key)
 //! lock and outputs with the 1-of-1 multisig lock of one of its keys, which is
 //! the form of the project share output of the coinbase.
+//!
+//! On a network with the height of spec/pq-locks.md, each key also has two type 3 addresses, and its type 1
+//! address can be closed to Ed25519 and given a key (`pq`).
 
 pub mod address;
 pub mod display;
 pub mod encryption;
 pub mod payment;
+pub mod pq;
 pub mod rpc;
 pub mod utxos;
 pub mod wallet;
 
-pub use address::{ADDRESS_PREFIX, decode_address, encode_address};
-pub use payment::pay;
+pub use address::{ADDRESS_PREFIX, decode_address, decode_recipient, encode_address, encode_keyed_address};
+pub use payment::{pay, pay_with};
 pub use rpc::RpcClient;
 pub use utxos::scan;
 pub use wallet::{

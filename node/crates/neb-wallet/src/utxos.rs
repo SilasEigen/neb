@@ -1,13 +1,15 @@
 //! The wallet's unspent outputs, read with the node's `getutxos` call (spec/node.md section 7.2) instead of a
 //! replay of the chain: a few calls for each key, whatever the height. A node that does not know the call
-//! (before 1.0.3) is read block by block, as before.
+//! (before 1.0.3) is read block by block, as before. The type 3 locks of the keys (spec/pq-locks.md) are read
+//! the same way.
 
 use std::collections::BTreeMap;
 
 use neb_chain::OutPoint;
-use neb_chain::tx::{LOCK_MULTISIG, LOCK_SINGLE};
+use neb_chain::tx::{LOCK_KEYED, LOCK_MULTISIG, LOCK_SINGLE};
 use neb_json::Value;
 
+use crate::pq::PqKeys;
 use crate::rpc::RpcClient;
 use crate::wallet::{OwnedUtxo, Scan, Wallet, WalletError, hex, hex32, replay};
 
@@ -16,7 +18,7 @@ const PAGE: usize = 1000;
 /// Reads of the whole set before giving up, when the tip keeps moving between two reads.
 const ATTEMPTS: usize = 4;
 /// The error text of a node that does not know a method.
-const UNKNOWN_METHOD: &str = "(code -32601)";
+pub(crate) const UNKNOWN_METHOD: &str = "(code -32601)";
 
 fn rpc(text: impl Into<String>) -> WalletError {
     WalletError::Rpc(text.into())
@@ -88,11 +90,17 @@ fn outputs_of(
 /// again when the tip moved meanwhile.
 fn from_utxo_set(client: &RpcClient, wallet: &Wallet) -> Result<Scan, WalletError> {
     let mut tip_height = tip(client)?;
+    // The type 3 locks of a key depend on the chain (spec/pq-locks.md section 5).
+    let chain_id = client.block_hash(0).map_err(WalletError::Rpc)?;
+    let chain_id = hex32(&chain_id).ok_or_else(|| rpc("the genesis block id is not 64 hex characters"))?;
+    let pq: Vec<PqKeys> = wallet.keys.iter().map(|k| PqKeys::of(&k.secret, &chain_id)).collect();
     for _ in 0..ATTEMPTS {
         let mut utxos = BTreeMap::new();
-        for key in &wallet.keys {
+        for (key, pq) in wallet.keys.iter().zip(&pq) {
             outputs_of(client, LOCK_SINGLE, key.lock_data, &mut utxos)?;
             outputs_of(client, LOCK_MULTISIG, key.multisig_lock_data, &mut utxos)?;
+            outputs_of(client, LOCK_KEYED, pq.pair_lock, &mut utxos)?;
+            outputs_of(client, LOCK_KEYED, pq.slh_dsa_lock, &mut utxos)?;
         }
         let after = tip(client)?;
         if after == tip_height {

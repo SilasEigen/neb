@@ -25,7 +25,7 @@ use neb_pow::shares::{Model, ShareBuffers, SharedDataset};
 
 use crate::block::{Block, MAX_BLOCK_BYTES, MAX_SHARES_PER_BLOCK, ShareRecord};
 use crate::model::{self, AttemptModels, MODEL_DEPTH, Models, ProofError, share_key, share_target, slot};
-use crate::tx::{COIN, LOCK_MULTISIG, LOCK_SINGLE, MAX_INPUTS, MAX_OUTPUTS, MAX_TX_BYTES, TxOut};
+use crate::tx::{COIN, LOCK_MULTISIG, MAX_INPUTS, MAX_OUTPUTS, MAX_TX_BYTES, TxOut, lock_type_ok};
 
 /// A coinbase output created at height c is spendable in a block of height
 /// c + 100 or later (spec/node.md section 5.3).
@@ -94,6 +94,9 @@ pub struct ChainParams {
     /// The height from which a late block meets an easier target (`header::proof_target`); `None` on a network
     /// whose blocks all meet the target of their `bits`.
     pub late_from: Option<u32>,
+    /// The height from which outputs may carry a lock of type 3 and the witness forms of spec/pq-locks.md are
+    /// valid; `None` on a network whose locks are spent by Ed25519 alone.
+    pub pq_from: Option<u32>,
 }
 
 pub use crate::upgrade::Upgrade;
@@ -158,6 +161,7 @@ impl std::error::Error for ChainError {}
 pub use crate::header::HeaderError;
 
 mod coins;
+mod locks;
 mod snapshot;
 
 /// What a disconnect needs to undo one connected block. The block itself is
@@ -170,6 +174,8 @@ struct Undo {
     coinbase_out: u128,
     /// Fees of the ordinary transactions (counted in `fees_total`).
     fees: u128,
+    /// The lock states the block replaced (spec/pq-locks.md section 6.5).
+    locks: locks::LockUndo,
 }
 
 /// The best chain from the genesis block to the tip, with its UTXO set.
@@ -188,6 +194,8 @@ pub struct ChainState {
     /// blocks of the best chain, the tip last (spec/shares.md section 11.4).
     models: VecDeque<Models>,
     utxos: coins::Coins,
+    /// The lock states of spec/pq-locks.md section 5; empty below `pq_from`.
+    locks: locks::Locks,
     // The three sums of spec/node.md section 6.7: U, C and F. u128 holds the
     // sum of any number of u64 amounts that can occur.
     unspent_total: u128,
@@ -238,6 +246,7 @@ impl ChainState {
             blocks: vec![genesis],
             undos: Vec::new(),
             utxos,
+            locks: locks::Locks::default(),
             unspent_total: total,
             coinbase_total: total,
             fees_total: 0,
@@ -470,9 +479,11 @@ impl ChainState {
         let height = self.height() + 1;
         let coinbase = &block.txs[0];
         let reward = subsidy(height);
+        let pq = self.params.pq_at(height);
 
         // Ordinary transactions first: they produce the fees that the coinbase
         // may claim.
+        let mut lock_changes = Vec::new();
         let mut spend: Vec<(OutPoint, Utxo)> = Vec::new();
         let mut created: Vec<(OutPoint, Utxo)> = Vec::new();
         let mut fees: u128 = 0;
@@ -494,13 +505,14 @@ impl ChainState {
                 if out.amount == 0 {
                     return Err(ChainError::BadBody("zero-amount output"));
                 }
-                if out.lock_type != LOCK_SINGLE && out.lock_type != LOCK_MULTISIG {
+                if !lock_type_ok(out.lock_type, pq) {
                     return Err(ChainError::BadBody("unknown lock type"));
                 }
             }
             let mut sum_in: u128 = 0;
             let mut sum_out: u128 = 0;
-            for (i, input) in tx.inputs.iter().enumerate() {
+            let mut outs: Vec<TxOut> = Vec::with_capacity(tx.inputs.len());
+            for input in &tx.inputs {
                 let op = OutPoint { txid: input.prev_txid, index: input.prev_index };
                 if spent_here.contains(&op) {
                     return Err(ChainError::DoubleSpend(op));
@@ -509,12 +521,17 @@ impl ChainState {
                 if utxo.coinbase && height < utxo.height + COINBASE_MATURITY {
                     return Err(ChainError::Immature(op));
                 }
-                tx.check_witness(&self.chain_id, i as u32, &utxo.as_txout())
-                    .map_err(|why| ChainError::Witness { index: i, why })?;
                 spent_here.push(op);
                 sum_in += utxo.amount as u128;
+                outs.push(utxo.as_txout());
                 spend.push((op, utxo));
             }
+            // The forms against the lock states as they stood before the block, then the signatures and the
+            // proofs (spec/pq-locks.md section 6); below `pq_from` the second is the whole check.
+            let refused = |(index, why)| ChainError::Witness { index, why };
+            let changes = tx.check_forms(&outs, pq, height, |lock| self.locks.get(lock)).map_err(refused)?;
+            tx.check_proofs(&self.chain_id, &outs, pq).map_err(refused)?;
+            lock_changes.extend(changes);
             for out in &tx.outputs {
                 sum_out += out.amount as u128;
             }
@@ -545,7 +562,7 @@ impl ChainState {
             if out.amount == 0 {
                 return Err(ChainError::BadCoinbase("zero-amount output"));
             }
-            if out.lock_type != LOCK_SINGLE && out.lock_type != LOCK_MULTISIG {
+            if !lock_type_ok(out.lock_type, pq) {
                 return Err(ChainError::BadCoinbase("unknown lock type"));
             }
             coinbase_out += out.amount as u128;
@@ -593,6 +610,7 @@ impl ChainState {
             created: created.iter().map(|(op, _)| *op).collect(),
             coinbase_out,
             fees,
+            locks: self.locks.apply(lock_changes),
         });
         self.blocks.push(block.clone());
         self.models.push_back(model);
@@ -646,6 +664,7 @@ impl ChainState {
         let undo = self.undos.pop().ok_or(ChainError::ReorgTooDeep)?;
         self.blocks.pop().expect("height > 0");
         self.models.pop_back();
+        self.locks.undo(undo.locks);
         for op in &undo.created {
             if self.utxos.remove(op).is_none() {
                 return Err(ChainError::Conservation);

@@ -534,6 +534,8 @@ impl Node {
             inner.block_work.insert(id, cumulative);
             inner.best_index.insert(id, height);
             inner.mempool.remove_confirmed(&block.txs);
+            let NodeInner { state, mempool, .. } = &mut *inner;
+            mempool.drop_stale(state);
             inner.last_block_at = now();
             let h = inner.state.height();
             drop(inner);
@@ -597,6 +599,8 @@ impl Node {
             inner.mempool.remove_confirmed(&b.txs);
         }
         crate::resend::return_txs(&mut inner, &old_ids);
+        let NodeInner { state, mempool, .. } = &mut *inner;
+        mempool.drop_stale(state);
         for (old_id, old_model) in removed {
             inner.side_models.insert(old_id, old_model);
         }

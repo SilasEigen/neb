@@ -6,6 +6,8 @@
 //!
 //! - `block`: block encoding, share list rules, `body_root`.
 //! - `tx`: transaction encoding, `txid`, `sighash`, lock verification.
+//! - `auth`: the witness forms of spec/pq-locks.md and what they do to the state of a lock.
+//! - `keys`: the keys of a type 3 lock and their two signature algorithms.
 //! - `work`: 256-bit cumulative work for chain selection.
 //! - `model`: proof of work and share list of a block, and the model step.
 //! - `state`: UTXO set, connect, disconnect, reorganisation.
@@ -21,10 +23,12 @@
 //! and the choice between competing branches (cumulative work) belong to
 //! `neb-node`; persistence belongs to `neb-store`.
 
+pub mod auth;
 pub mod block;
 pub mod demo;
 pub mod fixture;
 pub mod header;
+pub mod keys;
 pub mod model;
 pub mod state;
 pub mod tx;
@@ -38,12 +42,15 @@ mod tests_combined;
 #[cfg(test)]
 mod tests_late;
 #[cfg(test)]
+mod tests_pq;
+#[cfg(test)]
 mod tests_shares;
 #[cfg(test)]
 mod tests_snapshot;
 #[cfg(test)]
 mod tests_upgrade;
 
+pub use auth::{Lock, LockState};
 pub use block::{Block, ShareRecord};
 pub use header::{late_shift_of, newest_time, proof_target};
 pub use model::{

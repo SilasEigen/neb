@@ -2,7 +2,7 @@
 # (pow/ref), the only copy of that code. neb-codec, neb-block and neb-difficulty
 # are consensus primitives; neb-chain holds the rules and builds on them.
 [workspace]
-members = ["crates/neb-codec", "crates/neb-block", "crates/neb-difficulty", "crates/neb-pow", "crates/neb-engines", "crates/neb-chain", "crates/neb-work", "crates/neb-store", "crates/neb-json", "crates/neb-wallet", "crates/neb-node", "crates/neb-cpuminer", "crates/neb-gpuminer", "crates/neb-sky"]
+members = ["crates/neb-codec", "crates/neb-block", "crates/neb-difficulty", "crates/neb-pow", "crates/neb-engines", "crates/neb-chain", "crates/neb-work", "crates/neb-seed-proof", "crates/neb-store", "crates/neb-json", "crates/neb-wallet", "crates/neb-node", "crates/neb-cpuminer", "crates/neb-gpuminer", "crates/neb-sky"]
 resolver = "3"
 
 # Shared by all member crates.
@@ -14,3 +14,10 @@ license = "Apache-2.0"
 # Every unsafe block states why it is sound (a `// SAFETY:` comment); CI runs clippy with warnings as errors.
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
+
+# The seed proof and the signatures run their arithmetic in tests: an unoptimised prover takes minutes.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.neb-seed-proof]
+opt-level = 2

@@ -340,7 +340,8 @@ The server listens on 127.0.0.1:8432 by default and accepts HTTP POST with a JSO
 - `getblock hash` returns the block, share list included, as hexadecimal
 - `getrawmempool` returns transaction ids
 - `getpeerinfo`
-- `getinfo` returns version, network, height, best block id, chain id, connection and miner counts, `bits`, ports, and `weightshash`, the weights hash of the model of the tip
+- `getinfo` returns version, network, height, best block id, chain id, connection and miner counts, `bits`, ports, and `weightshash`, the weights hash of the model of the tip, and `keylocks`, true when the next block accepts key locks (`spec/pq-locks.md`)
+- `getlock [TYPE, LOCK]` returns the state of a lock of type 1 or 3 at the tip: `open`, `closed` with the height of the block that closed it, or `key` with the key that spends it now (`spec/pq-locks.md`)
 - `getmodel [SLOT]` returns the packed weights of the model of slot SLOT (0 Kepler, 1 retina; default 0) in the state of the tip, with its height, block id, slot, dataset name and weights hash; `getmodel [SLOT, "genesis"]` returns those of the initial model of that slot. `getinfo` gives the hash of the whole state (`weightshash`) and the number of slots. `neb-node --model-accuracy --dataset FILE --datadir DIR` replays a stopped node's chain and counts, per slot, the samples the initial model and the chain model classify correctly.
 - `sendrawtransaction hex`
 
@@ -369,11 +370,24 @@ neb-wallet lock-of ADDRESS
 neb-wallet --rpc http://127.0.0.1:8432 --wallet wallet.txt balance
 neb-wallet --rpc http://127.0.0.1:8432 --wallet wallet.txt send neb1... 1.5
 neb-wallet --rpc http://127.0.0.1:8432 --wallet wallet.txt send neb1... 1.5 neb1... 0.25   # one transaction, two recipients
+neb-wallet --wallet wallet.txt pq-address            # address that an Ed25519 and an ML-DSA-65 signature spend together
+neb-wallet --wallet wallet.txt pq-address slh-dsa    # address that an SLH-DSA signature spends
+neb-wallet --rpc http://127.0.0.1:8432 --wallet wallet.txt close
+neb-wallet --rpc http://127.0.0.1:8432 --wallet wallet.txt attach --key-on-this-network-only
+neb-wallet --rpc http://127.0.0.1:8432 --wallet wallet.txt attach slh-dsa --key-on-this-network-only
 ```
 
 `new` creates a wallet with one key and asks for a password (typed twice; an empty password leaves the file in clear). `encrypt` encrypts a plain wallet file. `import` adds a key to an existing wallet or creates the file. `list` prints every address and `address` prints the first one. `lock` prints the 64-hex lock of the first key, the value that `neb-node --miner-lock` takes to pay mined coins to the wallet, and `lock-of ADDRESS` prints the lock of any `neb1` address, so that a rig can mine for an address without the wallet file. `balance` scans the best chain through `getblock`, `getblockhash` and `getblockcount` and reports confirmed and immature coinbase amounts. `send` selects confirmed coins from largest to smallest, pays a fixed fee of 0.0001 coin, signs every input and submits the transaction with `sendrawtransaction`. Change returns to the first key of the wallet. A change amount below 0.00001 coin is added to the fee. Every command that reads an encrypted file asks for its password on the terminal, or reads it from `NEB_WALLET_PASSWORD` in scripts. The key is derived from the password with Argon2id (64 MiB, 3 passes) and the secrets are sealed with XChaCha20-Poly1305; a wrong password and a modified file give the same error. A lost password cannot be recovered: keep a copy of the file and of the password. On Unix the file is created readable by its owner only (mode 0600).
 
 The address payload is the 32-byte single-key lock data, encoded with bech32m and the prefix `neb`.
+
+### Key locks
+
+On a network where `getinfo` reports `keylocks: true`, each key of the wallet has two more addresses, of 63 characters, which start with `neb1q` (`spec/pq-locks.md`). `pq-address` prints the one that an Ed25519 signature and an ML-DSA-65 signature (FIPS 204) spend together: the node requires both. `pq-address slh-dsa` prints the one that an SLH-DSA-SHA2-128s signature (FIPS 205) spends. `balance` counts the coins of the three addresses and `send` spends them. For one input and two outputs, a payment from the first address is 5,483 bytes and one from the SLH-DSA address is 8,014 bytes. The fee stays 0.0001 coin. Change returns to the first address of the wallet.
+
+The keys of these addresses come from the secret of the wallet key and from the network, and they keep no count of their signatures: a wallet restored from its file or its secret pays from them at once, and there is no other file to keep.
+
+`close` and `attach` give the first address of the wallet, the Ed25519 one, one of these keys without changing the address. `close` closes the address to Ed25519 signatures. Nothing leaves the address for the next 100 blocks, and it still receives. From the 100th block after the one that closed it, `attach` gives it the Ed25519 and ML-DSA-65 key pair, or the SLH-DSA key with `attach slh-dsa`, with a proof that the wallet knows the seed of the Ed25519 key. The seed is not revealed, but an attach publishes the Ed25519 signing key of the address: nothing can be taken from the address on this network, where it is closed, and on any other network where the same key holds coins anyone could then spend them. Never attach a key of the main network on a test network. `attach` runs only with `--key-on-this-network-only`. Both transactions pay their fee from the address itself: 0.0001 coin for `close` and 0.0007 coin for `attach`. From then on `send` signs with the new key. A closed address stays closed to Ed25519 signatures: there is no command that reopens it.
 
 ## Operating notes
 

@@ -1,0 +1,31 @@
+[package]
+name = "neb-seed-proof"
+description = "Proof of knowledge of the seed of an Ed25519 key (spec/pq-locks.md section 7)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The Plonky3 crates are pinned: the verifier is a consensus rule.
+[dependencies]
+bincode = "1"
+blake3 = "1"
+curve25519-dalek = "5"
+p3-air = "=0.8.0"
+p3-challenger = "=0.8.0"
+p3-commit = "=0.8.0"
+p3-dft = { version = "=0.8.0", features = ["parallel"] }
+p3-field = "=0.8.0"
+p3-fri = "=0.8.0"
+p3-keccak = "=0.8.0"
+p3-koala-bear = "=0.8.0"
+p3-matrix = "=0.8.0"
+p3-merkle-tree = "=0.8.0"
+p3-symmetric = "=0.8.0"
+p3-uni-stark = { version = "=0.8.0", features = ["parallel"] }
+rand = "0.10.2"
+serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.11"
+
+[dev-dependencies]
+ed25519-dalek = "3"

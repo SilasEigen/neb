@@ -37,6 +37,8 @@ jobs:
           for c in synthetic-stress pools-synthetic; do
             PATH=/tmp/venv/bin:$PATH python3 -B -I pow/oracle/chain_oracle.py pow/tests/chains/$c.txt
           done
+      - name: Key lock vectors replayed by the independent Python oracle
+        run: python3 -B -I pow/oracle/pq_locks_oracle.py --check vectors/pq-locks.txt
       - name: Rust formatting
         run: cargo fmt --manifest-path node/Cargo.toml --all --check
       - name: Clippy, warnings as errors

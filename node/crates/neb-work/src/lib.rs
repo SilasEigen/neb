@@ -8,6 +8,8 @@ pub mod template;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_pq;
 
 pub use frames::{
     Hello, Job, MSG_JOB, MSG_MODEL, MSG_RESULT, MSG_SET_SHARE_TARGET, MSG_SHARE, MSG_SUBMIT, ResultMsg, ShareMsg,

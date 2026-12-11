@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use neb_chain::block::{MAX_SHARES_PER_BLOCK, SHARE_RECORD_BYTES};
-use neb_chain::{Block, OutPoint, ShareRecord, Transaction, Utxo};
+use neb_chain::tx::LOCK_KEYED;
+use neb_chain::{Block, LockState, OutPoint, ShareRecord, Transaction, Utxo};
 use neb_json::Value;
 
 use crate::node::{Node, NodeError};
@@ -193,6 +194,28 @@ pub(crate) fn getutxos(node: &Node, params: &[Value]) -> Result<Value, RpcError>
         ])
     });
     Ok(Value::Array(outputs.collect()))
+}
+
+/// `getlock locktype lock`: the state of a lock of type 1 or 3 at the tip (spec/pq-locks.md section 5), for a
+/// wallet that must know which key spends it. `state` is `open` (a type 1 lock that Ed25519 spends), `closed`
+/// with the `height` of the block that closed it, or `key` with the commitment `key` of the key that spends it,
+/// which for a type 3 lock that never changed is its lock data.
+pub(crate) fn getlock(node: &Node, params: &[Value]) -> Result<Value, RpcError> {
+    let lock_type = params
+        .first()
+        .and_then(Value::as_i64)
+        .filter(|t| *t == 1 || *t == 3)
+        .ok_or_else(|| RpcError::new(-32602, "locktype must be 1 or 3"))? as u8;
+    let lock = parse_hex32(required_str(params, 1, "lock")?)
+        .ok_or_else(|| RpcError::new(-8, "lock must be 64 hex characters"))?;
+    let state = node.inner.lock().expect("node lock").state.lock_state(&(lock_type, lock));
+    let text = |s: &str| Value::String(s.into());
+    Ok(object(match state {
+        Some(LockState::Closed(height)) => vec![("state", text("closed")), ("height", number(height))],
+        Some(LockState::Key(key)) => vec![("state", text("key")), ("key", Value::String(hex(&key)))],
+        None if lock_type == LOCK_KEYED => vec![("state", text("key")), ("key", Value::String(hex(&lock)))],
+        None => vec![("state", text("open"))],
+    }))
 }
 
 /// `submitshares parent [record, ...]`: share records of the round of `parent` (spec/shares.md section 11.2), each

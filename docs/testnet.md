@@ -44,7 +44,7 @@ The node refuses to start when the dataset file does not have the pinned hash. T
 | peer-to-peer port | 3440 |
 | work service port | 3441, loopback only |
 | JSON-RPC port | 8432, loopback only |
-| software version | 1.1.1 with `--testnet`; 0.3.1 was the last release that ran this network by default |
+| software version | 1.2.0 with `--testnet`; 0.3.1 was the last release that ran this network by default |
 | protocol version | 3 (one model per dataset; a node of protocol 2 or 1 does not connect) |
 | network magic | `1db70ba3` (four bytes, hex) |
 | default maximum peers | 8 (`--max-peers`) |
@@ -72,7 +72,7 @@ From block 8800 the Kepler model, and from block 8801 the retina model, are smal
 
 ## Third test network
 
-The third test network is the trial of the upgrade of the main network at block 30420 ([mainnet.md](mainnet.md#upgrade-at-block-30420)). It has the rules and the dataset file of the main network, its own genesis block, and the combined ticket from block 200. Its coins have no value.
+The third test network is the trial of the upgrade of the main network at block 30420 ([mainnet.md](mainnet.md#upgrade-at-block-30420)). It has the rules and the dataset file of the main network, its own genesis block, and the combined ticket from block 200. It also has, from its block 9000, the two rules of the upgrade of the main network at block 41940 ([mainnet.md](mainnet.md#upgrade-at-block-41940)). Its coins have no value.
 
 | Item | Value |
 |---|---|
@@ -84,6 +84,7 @@ The third test network is the trial of the upgrade of the main network at block 
 | genesis id | `9151b28251f8eb9938da9c22fbffd09cbbe50d519bff16efb47f2d7dd3720479` |
 | network magic | `3890ff85` |
 | combined ticket | from block 200 |
+| late blocks and key locks | from block 9000 |
 | default relay | `seed3.neuralenginebyte.org:3450` |
 | default data directory | `./neb-testnet3-data` |
 | ports | 3440, 3441 and 8432, those of the main network |
@@ -276,7 +277,7 @@ cargo build --release --locked -p neb-gpuminer --features cuda
 
 ## Mining on HiveOS
 
-The release has a package for the custom miner of HiveOS, `nebminer-1.1.1.tar.gz`, which runs the main network. It holds the node, the wallet, the GPU miner and the dataset file, and the four scripts of the HiveOS interface (`tools/hiveos`). `tools/hiveos-package.sh` builds it. The miner uses every GPU of the rig by itself, so the flight sheet does not choose cards, and an option such as `--devices 0,1` in the extra arguments narrows the choice.
+The release has a package for the custom miner of HiveOS, `nebminer-1.2.0.tar.gz`, which runs the main network. It holds the node, the wallet, the GPU miner and the dataset file, and the four scripts of the HiveOS interface (`tools/hiveos`). `tools/hiveos-package.sh` builds it. The miner uses every GPU of the rig by itself, so the flight sheet does not choose cards, and an option such as `--devices 0,1` in the extra arguments narrows the choice.
 
 Create a flight sheet with a custom miner:
 
@@ -284,7 +285,7 @@ Create a flight sheet with a custom miner:
 |---|---|
 | Miner | Custom |
 | Miner name | `nebminer` |
-| Installation URL | the link of `nebminer-1.1.1.tar.gz` on the release page |
+| Installation URL | the link of `nebminer-1.2.0.tar.gz` on the release page |
 | Hash algorithm | leave empty or choose any |
 | Wallet and worker template | your `neb1...` address (a suffix such as `.%WORKER_NAME%` is ignored) |
 | Pool URL | one or more relays as `HOST:PORT`, separated by spaces |

@@ -7,7 +7,7 @@ This guide gives the parameters of the NEB main network and what differs from th
 | Item | Value |
 |---|---|
 | network name | mainnet |
-| software version | 1.1.1 |
+| software version | 1.2.0 |
 | protocol version | 3 |
 | address prefix | `neb` (bech32m, 32-byte lock data) |
 | peer-to-peer port | 3440 |
@@ -20,6 +20,8 @@ This guide gives the parameters of the NEB main network and what differs from th
 | dataset file hash (SHA-256) | `57e22a4b8aacecb2ebae62f76307ddccb04198ed5c4ba15c1dee90ca7a7c2174` |
 | dataset upgrades | none |
 | combined ticket | from block 30420: an attempt covers both models (`spec/combined-ticket.md`) |
+| late blocks | from block 41940: a block dated 900 s or more after the last ones meets an easier target (`spec/node.md` section 6.2) |
+| key locks | from block 41940: lock type 3 and keys for existing locks (`spec/pq-locks.md`) |
 | block spacing | 60 s (ASERT, half-life 600 s) |
 | reward | 20 coins per block, halving every 450,000 blocks; 5% of each reward to the project output |
 | supply | the rewards sum to 17,999,999.9415 coins; the genesis block adds the carry-over of the test networks |
@@ -95,6 +97,21 @@ Up to block 30419 a block is mined on the model of its height alone: Kepler on e
 - **Attempt rates** in attempts per second drop at block 30420, since one attempt works on two models, and the difficulty follows (ASERT, 600 s half-life). The reward and the block spacing do not change.
 
 The third test network runs the same rules and the same dataset file, with the upgrade at block 200: [testnet.md](testnet.md#third-test-network).
+
+## Upgrade at block 41940
+
+Two rules start at block 41940. The chain, the blocks before 41940, the coins, the current addresses, the dataset file, the ticket of an attempt and the difficulty rule do not change. At 60 s per block, block 41940 comes around 2026-12-17 15:00 UTC.
+
+**Late blocks.** The target of a block comes from the time of its parent, so after most of the hashrate leaves, the next block is still at the difficulty of the miners that left. From block 41940 a block dated 900 s or more after the newest of the last 11 block times meets the target of its `bits` doubled, and doubled once more every 120 s, at most 5 times (`spec/node.md` section 6.2). At a steady hashrate a gap of 900 s is about one block in three million, so other blocks are unaffected.
+
+**Key locks.** From block 41940 an output may carry a lock of type 3 (`spec/pq-locks.md`). Its address has 63 characters and starts with `neb1q`. It is spent by an SLH-DSA-SHA2-128s signature (FIPS 205), or by an Ed25519 signature and an ML-DSA-65 signature (FIPS 204) that are both required. FIPS 204 and FIPS 205 are NIST's post-quantum signature standards. The owner of a current address can also close it to Ed25519 signatures and give it one of these keys, and the address stays the same. Nobody has to: current addresses keep working as they do.
+
+- **Nodes** need release 1.2.0 or later before block 41940, on the same data directory. Up to block 41939 the release accepts the same blocks as 1.1.1, so it can be installed at any time before. A node without it follows the chain up to the first block that uses one of the two rules, and refuses that block and every block after it. This holds for miner, pool, exchange and explorer nodes.
+- **Miners** keep the miner they have. The node gives each job its target and a time window that ends before the next doubling, so a miner that takes the target from the job needs no change (`spec/node.md` section 7).
+- **Pools** update their node. A pool that takes the target of a block from the job needs no other change; one that computes it from `bits` alone does not see the easier target of a late block and keeps mining at the target of `bits`.
+- **Wallets and exchanges**: current addresses and transactions do not change. Paying to a 63-character address requires the `neb-wallet` of release 1.2.0; an earlier wallet refuses such an address for its length. `pq-address`, `close` and `attach` are described in [testnet.md](testnet.md#key-locks). A payment from a type 3 address is 5,483 or 8,014 bytes for one input and two outputs, compared with 218 bytes today, and its fee stays 0.0001 coin.
+
+The third test network has the two rules from its block 9000: [testnet.md](testnet.md#third-test-network).
 
 ## The test network
 

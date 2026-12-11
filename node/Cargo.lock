@@ -420,14 +420,14 @@ dependencies = [
 
 [[package]]
 name = "neb-block"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "neb-chain"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -442,11 +442,11 @@ dependencies = [
 
 [[package]]
 name = "neb-codec"
-version = "1.1.1"
+version = "1.2.0"
 
 [[package]]
 name = "neb-cpuminer"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "neb-block",
@@ -460,14 +460,14 @@ dependencies = [
 
 [[package]]
 name = "neb-difficulty"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "neb-block",
 ]
 
 [[package]]
 name = "neb-engines"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "cc",
@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "neb-gpuminer"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "cc",
@@ -493,11 +493,11 @@ dependencies = [
 
 [[package]]
 name = "neb-json"
-version = "1.1.1"
+version = "1.2.0"
 
 [[package]]
 name = "neb-node"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "neb-pow"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "cc",
@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "neb-seed-proof"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "bincode",
  "blake3",
@@ -546,14 +546,14 @@ dependencies = [
 
 [[package]]
 name = "neb-sky"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "neb-store"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "neb-chain",
@@ -562,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "neb-wallet"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "argon2",
  "blake3",
@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "neb-work"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "ed25519-dalek",

@@ -80,6 +80,16 @@ From block 30420 of the main network an attempt covers both models (`spec/combin
 
 `vectors/combined-ticket.txt` lists, for 16 attempts, the digest of each slot, the ticket and the samples. The third test network runs this rule from its block 200 with the dataset file of the main network ([testnet.md](testnet.md#third-test-network)).
 
+## Late blocks, from block 41940
+
+From block 41940 of the main network a block dated 900 s or more after the newest of the last 11 block times meets an easier target than that of its `bits` (`spec/node.md` section 6.2). The ticket, the shares and the share target do not change. What it means for a miner:
+
+- The `target` of a job is already the target to meet: that of `bits`, or the easier one when the first time of the job is that late. A miner that compares its tickets with the `target` of the job needs no change.
+- The `time_window` of a job ends before the next doubling of the target. A miner that keeps the time of its attempts inside the window, as today, never mines at a target that is not the one of its time.
+- A miner or a pool that computes the target from `bits` alone keeps working: it mines a late block at the target of `bits`.
+
+The third test network runs this rule from its block 9000 ([testnet.md](testnet.md#third-test-network)).
+
 ## Checking an implementation
 
 - `vectors/shares.txt` lists 24 model steps with, for every share, its digest, its ticket and its 16 sample indices (`spec/shares.md` section 10). A new engine that matches every line computes nebhash. `vectors/shares_s1.txt` is a variant that also exercises the clip and clamp rules of the step. `pow/tests/check_share_vectors.sh` rebuilds both files with the C reference.

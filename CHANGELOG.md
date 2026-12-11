@@ -6,6 +6,17 @@ the software version: a node checks them, not the software version.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-11
+
+Network upgrade at block 41940 of the main network, around 2026-12-17 15:00 UTC. **Every node needs this release before block 41940: miner, pool, exchange and explorer nodes.** Same protocol version, network, genesis and dataset file as 1.1.1. Up to block 41939 the release accepts the same blocks as 1.1.1, so it can be installed at any time before, on the same data directory. Miners keep the miner they have. A pool updates its node, and needs no other change when it takes the target of a block from the job. Wallet-only users: no action is needed.
+
+- Consensus, from block 41940: a block dated 900 s or more after the newest of the last 11 block times meets an easier target, that of its `bits` doubled, and doubled once more every 120 s, at most 5 times (`spec/node.md` section 6.2). The `bits` of a block, the shares and the difficulty rule do not change. After most of the hashrate leaves, this bounds the wait for the next block.
+- Consensus, from block 41940: lock type 3, an address of 63 characters that an SLH-DSA-SHA2-128s signature (FIPS 205) spends, or an Ed25519 signature and an ML-DSA-65 signature (FIPS 204) that are both required (`spec/pq-locks.md`). FIPS 204 and FIPS 205 are NIST's post-quantum signature standards. The owner of an existing address can close it to Ed25519 signatures and give it one of these keys, and the address stays the same. Current addresses and transactions do not change, and using the new ones is a choice.
+- A node of an earlier release follows the chain up to the first block from 41940 on that uses one of the two rules, and refuses that block and every block after it.
+- `neb-wallet`: `pq-address` and `pq-address slh-dsa` print the two new addresses of a key, `balance` counts them and `send` pays from them. `close` and `attach` give the first address of the wallet one of the new keys (`docs/testnet.md`, section "Key locks"). The keys come from the wallet's secret, so a copy of the wallet file spends the same addresses. A payment with one input and two outputs is 5,483 bytes with Ed25519 and ML-DSA-65, and 8,014 bytes with SLH-DSA-SHA2-128s; its fee stays 0.0001 coin.
+- `neb-node`: the work service gives a job the target of its first time and ends its time window before the next doubling. `getinfo` has the field `keylocks`, and the new call `getlock` returns the state of a lock (`spec/node.md` section 7).
+- Third test network: the two rules start at its block 9000 (`docs/testnet.md`).
+- `vectors/pq-locks.txt` holds commitments, addresses, messages and signatures of the new locks, and `pow/oracle/pq_locks_oracle.py` replays it. Two tests check ML-DSA-65 and SLH-DSA-SHA2-128s against NIST's ACVP vectors.
 - Sky search, strips of images (version 3): the server no longer cuts strips in the two newest sectors of the
   archive, which are still filling, and retires a waiting strip whose images the archive no longer lists as the strip
   names them. `neb-sky` and the miners leave strips aside for half an hour after one that does not match the archive,

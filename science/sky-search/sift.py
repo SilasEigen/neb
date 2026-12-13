@@ -264,7 +264,8 @@ def feed(con, now=None):
         d = json.loads(detail)
         names = d.get("catalogs", [])
         own = [x for x in names if not x.startswith(NEIGHBOUR)]
-        status = ("off" if verdict == "off target" else "unknown" if "checked" not in d else "cataloged" if own else "neighbour" if names else "unchecked")
+        # a catalog that named the star did answer: only an empty answer without "checked" is unknown
+        status = ("off" if verdict == "off target" else "unknown" if "checked" not in d and not names else "cataloged" if own else "neighbour" if names else "unchecked")
         signals.append({"gaia": gaia, "tic": int(tic) if str(tic).isdigit() else 0, "tmag": tmag, "sector": sector, "period": period, "dur_h": dur_h,
                         "depth_ppm": depth, "n": n, "snr": d.get("snr_peak", 0), "offset": d.get("offset_arcsec", 0), "verdict": verdict,
                         "status": status, "note": ", ".join(own) if own else "; ".join(x[len(NEIGHBOUR) + 2:] for x in names),
@@ -407,6 +408,10 @@ def check():
     del d["source"]
     con.execute("update signal set detail = ? where gaia = '0'", (json.dumps(d),))
     assert recheck(con, 5) == 0 and waiting() == 1
+    # a signal decided before "checked" existed, with a catalog that named it: cataloged, not unknown
+    con.execute("update signal set verdict = 'on target', detail = ? where gaia = '0'", (json.dumps({"source": "0", "catalogs": ["VSX"]}),))
+    assert feed(con)["signals"][0]["status"] == "cataloged"
+    con.execute("update signal set verdict = '', detail = '{}' where gaia = '0'")
     listed_by["answer"] = ["VSX, same period nearby: ASASSN-V J1 (2.1726 d, 21\")"]
     assert pixels(con, 0.0) == 1 and feed(con)["signals"][0]["status"] == "neighbour"
     # one dip seen in the light curves of neighbors: one entry, the star the pixels put it on, with the others listed

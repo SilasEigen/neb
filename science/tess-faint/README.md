@@ -27,7 +27,9 @@ behaves on known planets.
 - TESS full-frame images (NASA), cut out with TESScut at MAST (Brasseur et al. 2019).
 - TESS Input Catalog and Gaia DR3 (ESA), through MAST and VizieR.
 - NASA Exoplanet Archive: the table of TESS objects of interest.
-- VizieR (CDS) for the catalogs of variable stars listed below and for Gaia DR3.
+- VizieR (CDS) for the catalogs of variable stars listed below and for Gaia DR3; the Gaia archive of ESA for Gaia DR3
+  when VizieR does not answer.
+- VSX of the AAVSO, read directly, for the variable stars of the same period within 4 arcmin.
 - T16 candidate catalog: Roth et al. (2026), Harvard Dataverse, [doi:10.7910/DVN/CWEUGW](https://doi.org/10.7910/DVN/CWEUGW).
 
 ## The model

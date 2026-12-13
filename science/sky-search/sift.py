@@ -97,13 +97,42 @@ def fold(x, sigma, d):
             "half": round(half, 2), "measurements": int(t.size)}
 
 
-def listed(ra, dec, tic):
-    """names of the catalogs with a row within 8 arcsec of the star; empty when the catalog service does not answer"""
+NEIGHBOUR = "VSX, same period nearby"
+
+
+def listed(ra, dec, tic, period):
+    """names of the catalogs with a row within 8 arcsec of the star, and the variables of VSX nearby at the same period
+    as "VSX, same period nearby: name (period, separation)"; None when a catalog service does not answer, so that
+    "nothing found" is never said of a catalog that was not read"""
     try:
         import follow_up
-        return [name for name, rows in follow_up.catalogs(ra, dec, tic).items() if rows]
+        found = follow_up.catalogs(ra, dec, tic, period)
     except Exception:
-        return []
+        return None
+    return [name if name != NEIGHBOUR else "%s: %s" % (name, "; ".join(rows)) for name, rows in found.items() if rows]
+
+
+def recheck(con, limit=1):
+    """what a service that did not answer left undecided: a signal put on its star without the Gaia stars around goes
+    back to the pixel queue, and the catalogs are asked again for a decided signal they did not answer for, `limit`
+    signals at most, and none after a service fails to answer. Returns how many it asked."""
+    asked, away = 0, False
+    for batch, idx, verdict, detail in con.execute("select batch, idx, verdict, detail from signal where verdict in ('on target', 'blend')").fetchall():
+        d = json.loads(detail)
+        if "source" not in d:  # decided before the Gaia archive of ESA stood in for VizieR
+            con.execute("update signal set verdict = '', detail = '{}' where batch = ? and idx = ?", (batch, idx))
+        elif "checked" not in d and asked < limit and not away:
+            asked += 1
+            tic, ra, dec = con.execute("select tic, ra, dec from curve where batch = ? and idx = ?", (batch, idx)).fetchone()
+            period = con.execute("select period from signal where batch = ? and idx = ?", (batch, idx)).fetchone()[0]
+            names = listed(ra, dec, tic, period)
+            if names is None:  # still away: the others wait for the next call
+                away = True
+                continue
+            con.execute("update signal set detail = ? where batch = ? and idx = ?",
+                        (json.dumps(d | {"catalogs": names, "checked": time.time()}, separators=(",", ":")), batch, idx))
+    con.commit()
+    return asked
 
 
 # a detected signal of a real light curve, strong enough and away from one day, that the pixel test has not decided yet
@@ -154,17 +183,22 @@ def pixels(con, every=60.0, limit=None):
         out = pixel_test.one({"gaia": gaia, "tic": tic, "tmag": tmag, "ra": ra, "dec": dec, "sector": sector, "real_period": period, "real_t0": t0,
                               "real_dur_h": dur_h, "real_depth_ppm": depth})
         count += 1
+        if out["verdict"] == "no catalog":  # nothing was downloaded: the signal stays first in the queue for the next round
+            break
         tries = json.loads(detail).get("tries", 0) + 1
         if out["verdict"] == "no cutout" and tries < TRIES:  # the service may be away: the signal stays in the queue
             con.execute("update signal set detail = ? where batch = ? and idx = ?", (json.dumps({"tries": tries}), batch, idx))
             con.commit()
             continue
         x = S.read_batch(con.execute("select coalesce(flat, raw) from batch where hash = ?", (batch,)).fetchone()[0])[idx]
-        detail = {k: out[k] for k in ("snr_peak", "offset_arcsec", "source", "source_sep") if k in out}
+        detail = {k: out[k] for k in ("snr_peak", "offset_arcsec", "cent_ra", "cent_dec", "source", "source_sep") if k in out}
         # a slot cannot go below -127: on a deep dip the depth read from the slots is a lower bound
         detail["clamped"] = bool((np.asarray(x) == -127).any())
         if out["verdict"] in ("on target", "blend"):
-            detail["curve"], detail["catalogs"] = fold(x, scale, {"period": period, "t0": t0 - start, "dur_h": dur_h}), listed(ra, dec, tic)
+            detail["curve"] = fold(x, scale, {"period": period, "t0": t0 - start, "dur_h": dur_h})
+            names = listed(ra, dec, tic, period)
+            if names is not None:  # otherwise recheck() asks again
+                detail["catalogs"], detail["checked"] = names, time.time()
         con.execute("update signal set verdict = ?, detail = ?, at = ? where batch = ? and idx = ?",
                     (out["verdict"], json.dumps(detail, separators=(",", ":")), time.time(), batch, idx))
         con.commit()
@@ -172,8 +206,9 @@ def pixels(con, every=60.0, limit=None):
 
 
 def run(con, every=60.0):
-    """detection on every agreed batch, then the whole pixel queue"""
+    """detection on every agreed batch, the signals a service left undecided, then the whole pixel queue"""
     detect_new(con)
+    recheck(con, 10 ** 6)
     pixels(con, every)
 
 
@@ -223,16 +258,45 @@ def feed(con, now=None):
                "verdicts": {v: verdicts.get(v, 0) for v in decided + ("no signal",)} | {"no data": sum(n for v, n in verdicts.items() if v not in decided + ("no signal",))},
                "updated": one("select coalesce(max(at), 0) from signal")}
     signals = []
-    for row in con.execute("""select s.gaia, c.tic, c.tmag, s.sector, s.period, s.dur_h, s.depth_ppm, s.n, s.verdict, s.detail, s.at from signal s
+    for row in con.execute("""select s.gaia, c.tic, c.tmag, c.ra, c.dec, s.sector, s.period, s.dur_h, s.depth_ppm, s.n, s.verdict, s.detail, s.at from signal s
                               join curve c on c.batch = s.batch and c.idx = s.idx where s.verdict in (?, ?, ?) order by s.at desc limit 200""", decided):
-        gaia, tic, tmag, sector, period, dur_h, depth, n, verdict, detail, at = row
+        gaia, tic, tmag, ra, dec, sector, period, dur_h, depth, n, verdict, detail, at = row
         d = json.loads(detail)
         names = d.get("catalogs", [])
+        own = [x for x in names if not x.startswith(NEIGHBOUR)]
+        status = ("off" if verdict == "off target" else "unknown" if "checked" not in d else "cataloged" if own else "neighbour" if names else "unchecked")
         signals.append({"gaia": gaia, "tic": int(tic) if str(tic).isdigit() else 0, "tmag": tmag, "sector": sector, "period": period, "dur_h": dur_h,
                         "depth_ppm": depth, "n": n, "snr": d.get("snr_peak", 0), "offset": d.get("offset_arcsec", 0), "verdict": verdict,
-                        "status": "off" if verdict == "off target" else "cataloged" if names else "unchecked", "note": ", ".join(names),
-                        "source": d.get("source", ""), "sourceSep": d.get("source_sep"), "curve": d.get("curve"), "clamped": d.get("clamped", False), "at": at})
-    return {"summary": summary, "signals": signals, "activity": activity(con, now)}
+                        "status": status, "note": ", ".join(own) if own else "; ".join(x[len(NEIGHBOUR) + 2:] for x in names),
+                        "source": d.get("source", ""), "sourceSep": d.get("source_sep"), "curve": d.get("curve"), "clamped": d.get("clamped", False), "at": at,
+                        "_pos": (float(ra), float(dec))})
+    return {"summary": summary, "signals": same_dip(signals), "activity": activity(con, now)}
+
+
+def same_dip(signals, radius=120.0):
+    """one entry for each dip: a bright eclipse leaks into the light curves of its neighbors, so the same sector, the
+    same period within 0.2% and stars within `radius` arcsec are one signal. The entry kept is the one the pixels put
+    nearest its star (on target first, then blend, then off target), with the TIC numbers of the others in `also`; it
+    takes the catalogs of any of them."""
+    rank = {"on target": 0, "blend": 1, "off target": 2}
+    near = lambda a, b: (a["sector"] == b["sector"] and abs(a["period"] - b["period"]) < 0.002 * a["period"]  # noqa: E731
+                         and 3600.0 * np.hypot((a["_pos"][0] - b["_pos"][0]) * np.cos(np.radians(a["_pos"][1])), a["_pos"][1] - b["_pos"][1]) < radius)
+    groups = []
+    for s in signals:
+        g = next((g for g in groups if any(near(s, x) for x in g)), None)
+        if g is None:
+            groups.append([s])
+        else:
+            g.append(s)
+    out = []
+    for g in groups:
+        best = min(g, key=lambda s: (rank[s["verdict"]], s["offset"]))
+        known = next((s for s in g if s["status"] in ("cataloged", "neighbour")), None)
+        if best["status"] in ("unknown", "unchecked") and known:
+            best = best | {"status": "neighbour", "note": "TIC %d: %s" % (known["tic"], known["note"])}
+        also = sorted({s["tic"] for s in g if s["tic"] != best["tic"]})
+        out.append({k: v for k, v in best.items() if k != "_pos"} | ({"also": also} if also else {}))
+    return out
 
 
 def compare(hunt, count, engine=""):
@@ -313,10 +377,10 @@ def check():
 
     def one(r):
         asked.append(r["gaia"])
-        return {"verdict": verdicts[r["gaia"]], "snr_peak": 6.0, "offset_arcsec": 1.0}
+        return {"verdict": verdicts[r["gaia"]], "snr_peak": 6.0, "offset_arcsec": 1.0, "source": r["gaia"], "source_sep": 1.0}
 
     sys.modules["pixel_test"] = types.SimpleNamespace(one=one)
-    globals()["listed"] = lambda ra, dec, tic: ["stub"]
+    globals()["listed"] = lambda ra, dec, tic, period: ["stub"]
     waiting = lambda: feed(con)["summary"]["waiting"]  # noqa: E731
     assert waiting() == 3
     assert pixels(con, 0.0, 1) == 1 and asked == ["0"] and waiting() == 2
@@ -326,6 +390,34 @@ def check():
     assert json.loads(got["0"][1])["catalogs"] == ["stub"] and json.loads(got["0"][1])["curve"]["bins"] is not None
     assert all(con.execute("select verdict from signal where gaia = ?", (g,)).fetchone() == ("",) for g in "345")
     assert pixels(con, 0.0) == 0 and len(asked) == 5
+    # a service that does not answer: the Gaia stars (nothing decided, the signal stays first), then the catalogs
+    con.execute("update signal set verdict = '', detail = '{}' where gaia = '0'")
+    verdicts["0"] = "no catalog"
+    assert pixels(con, 0.0) == 1 and asked[-1] == "0" and waiting() == 1
+    assert con.execute("select verdict, detail from signal where gaia = '0'").fetchone() == ("", "{}")
+    verdicts["0"], listed_by = "on target", {"answer": None}
+    globals()["listed"] = lambda ra, dec, tic, period: listed_by["answer"]
+    assert pixels(con, 0.0) == 1 and waiting() == 0
+    assert feed(con)["signals"][0]["status"] == "unknown" and "checked" not in json.loads(con.execute("select detail from signal where gaia = '0'").fetchone()[0])
+    assert recheck(con, 5) == 1 and feed(con)["signals"][0]["status"] == "unknown"
+    listed_by["answer"] = []
+    assert recheck(con, 5) == 1 and feed(con)["signals"][0]["status"] == "unchecked" and recheck(con, 5) == 0
+    # a signal put on its star while the Gaia stars were not known goes back to the queue
+    d = json.loads(con.execute("select detail from signal where gaia = '0'").fetchone()[0])
+    del d["source"]
+    con.execute("update signal set detail = ? where gaia = '0'", (json.dumps(d),))
+    assert recheck(con, 5) == 0 and waiting() == 1
+    listed_by["answer"] = ["VSX, same period nearby: ASASSN-V J1 (2.1726 d, 21\")"]
+    assert pixels(con, 0.0) == 1 and feed(con)["signals"][0]["status"] == "neighbour"
+    # one dip seen in the light curves of neighbors: one entry, the star the pixels put it on, with the others listed
+    sig = lambda tic, verdict, status, offset, ra, period=1.08443, sector=55: {  # noqa: E731
+        "tic": tic, "verdict": verdict, "status": status, "offset": offset, "note": "VSX" if status == "cataloged" else "", "sector": sector, "period": period, "_pos": (ra, 24.0)}
+    one_dip = same_dip([sig(497, "on target", "unchecked", 20.9, 311.6100), sig(504, "off target", "off", 32.0, 311.6110), sig(495, "on target", "cataloged", 1.8, 311.6105),
+                        sig(9, "on target", "unchecked", 1.0, 311.6105, 3.25527), sig(10, "on target", "unchecked", 1.0, 311.7000), sig(11, "on target", "unchecked", 1.0, 311.6100, sector=54)])
+    assert [(x["tic"], x["status"], x.get("also")) for x in one_dip] == [(495, "cataloged", [497, 504]), (9, "unchecked", None), (10, "unchecked", None), (11, "unchecked", None)], one_dip
+    alone = same_dip([sig(497, "on target", "unchecked", 2.0, 311.6100), sig(495, "blend", "cataloged", 1.8, 311.6105)])
+    assert [(x["tic"], x["status"], x["note"]) for x in alone] == [(497, "neighbour", "TIC 495: VSX")], alone
+    assert all("_pos" not in x for x in one_dip + alone)
     # when miners searched: results at known times, a result of the server itself and one older than the window left out
     now = 1_800_000_000.0  # 08:00 UTC
     assert activity(con, now)["last"] == 0 and sum(d["stars"] + d["miners"] for d in activity(con, now)["days"]) == 0
@@ -352,7 +444,7 @@ def check():
     assert detect_new(con, lambda: done.append(1)) == 1 and len(done) == 2, done
     assert detect_new(con) == 0
     assert [d["stars"] for d in feed(con, now)["activity"]["days"]] == [0] * 12 + [3, 6]
-    print("ok: queue order, retries, skips and activity")
+    print("ok: queue order, retries, skips, services away, one dip seen twice and activity")
 
 
 if __name__ == "__main__":

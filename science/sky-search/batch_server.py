@@ -327,7 +327,7 @@ def watch(a):
 
     # `position` is where the reading has got to, `cursor:` in the database where it can start again: the light
     # curves read since the last batch are in memory only, so the cursor moves when a batch is cut
-    todo, position, next_look, last_pixel, last_feed, last_audit, strips_left, last_stale, idle, last_sift = [], {}, 0.0, 0.0, 0.0, time.time(), True, 0.0, False, time.time()
+    todo, position, next_look, last_pixel, last_feed, last_audit, strips_left, last_stale, idle, last_sift, last_recheck = [], {}, 0.0, 0.0, 0.0, time.time(), True, 0.0, False, time.time(), 0.0
 
     def write_feed():  # the file the page of the site reads, replaced in one step, at most once a minute
         nonlocal last_feed
@@ -350,6 +350,9 @@ def watch(a):
             last_sift = time.time()
         if time.time() - last_pixel >= a.pixel_every and sift.pixels(con, a.pixel_every, 1):
             last_pixel = time.time()
+        if time.time() - last_recheck >= 900:  # what a catalog service that did not answer left undecided, 20 signals at a time
+            last_recheck = time.time()
+            sift.recheck(con, 20)
         if time.time() - last_stale >= 3600:  # the archive can change under a strip that waits
             last_stale = time.time()
             try:

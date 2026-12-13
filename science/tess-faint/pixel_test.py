@@ -10,7 +10,8 @@ Verdict: `no signal` when the peak of the difference image is below 4 sigma (the
 when its centroid is within one pixel of the star and no other Gaia star bright enough to make the dip is nearer to
 the centroid, `blend` when such a star is nearer but the target is within a quarter of a pixel of being as near (TESS
 cannot tell them apart), `off target` otherwise (`source` names the nearest such star), `no data` when the cutout
-falls off the chip.
+falls off the chip, `no catalog` when neither VizieR nor the Gaia archive of ESA lists the stars around (nothing is
+decided: ask again later).
 """
 import argparse
 import concurrent.futures as cf
@@ -20,6 +21,7 @@ import math
 import os
 import sys
 import time
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -55,18 +57,33 @@ def frames(h):
     return t[ok], np.nan_to_num(f[ok])
 
 
-def source(r, cra, cdec):
-    """the Gaia DR3 star nearest to the centroid among those bright enough to make the dip: {source, source_sep, source_g}.
-    A star `m` magnitudes fainter than the target cannot dim the target's light by more than 10^(-0.4 m), so the limit
-    is the target's G plus 2.5 log10(1 / depth), or plus 2.5 when the depth is not known. Empty when VizieR does not answer:
-    the verdict then rests on the distance to the target alone."""
+def gaia_stars(ra, dec):
+    """the Gaia DR3 stars within 45 arcsec as (source, ra, dec, G): from VizieR, from the archive of ESA when VizieR does
+    not answer, None when neither does"""
     q = ("https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=I/355/gaiadr3&-c=%s%%20%s%s&-c.rs=45&-out.max=400&-out=Source,RA_ICRS,DE_ICRS,Gmag"
-         % (r["ra"], "%2B" if float(r["dec"]) >= 0 else "", r["dec"]))
+         % (ra, "%2B" if float(dec) >= 0 else "", dec))
     try:
         lines = [l.split("\t") for l in urllib.request.urlopen(urllib.request.Request(q, headers=T.UA), timeout=120).read().decode().splitlines()
                  if l and not l.startswith("#")][3:]
-        stars = [(s.strip(), float(a), float(d), float(g)) for s, a, d, g in lines if g.strip()]
+        return [(s.strip(), float(a), float(d), float(g)) for s, a, d, g in lines if g.strip()]
     except Exception:
+        pass
+    q = ("select source_id, ra, dec, phot_g_mean_mag from gaiadr3.gaia_source where phot_g_mean_mag is not null and "
+         "1 = contains(point('ICRS', ra, dec), circle('ICRS', %s, %s, %.6f))" % (float(ra), float(dec), 45 / 3600))
+    try:
+        url = "https://gea.esac.esa.int/tap-server/tap/sync?" + urllib.parse.urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "QUERY": q})
+        lines = urllib.request.urlopen(urllib.request.Request(url, headers=T.UA), timeout=120).read().decode().strip().splitlines()[1:]
+        return [(s, float(a), float(d), float(g)) for s, a, d, g in (l.split(",") for l in lines)]
+    except Exception:
+        return None
+
+
+def source(r, cra, cdec, stars=None):
+    """the Gaia DR3 star nearest to the centroid among those bright enough to make the dip: {source, source_sep, source_g}.
+    A star `m` magnitudes fainter than the target cannot dim the target's light by more than 10^(-0.4 m), so the limit
+    is the target's G plus 2.5 log10(1 / depth), or plus 2.5 when the depth is not known. Empty when no Gaia star is known."""
+    stars = gaia_stars(r["ra"], r["dec"]) if stars is None else stars
+    if not stars:
         return {}
     arcsec = lambda a, d, a2, d2: 3600.0 * math.hypot((a - a2) * math.cos(math.radians(d)), d - d2)  # noqa: E731
     ra, dec = float(r["ra"]), float(r["dec"])
@@ -83,6 +100,10 @@ def source(r, cra, cdec):
 def one(r):
     out = {"gaia": r["gaia"], "tic": r["tic"], "tmag": r["tmag"], "period": r["real_period"], "dur_h": r["real_dur_h"], "ra": r["ra"], "dec": r["dec"],
            "model": r.get("real_margin", "")}
+    # the verdict needs the Gaia stars around: without them no cutout is downloaded, and the signal can be asked again
+    stars = gaia_stars(r["ra"], r["dec"])
+    if stars is None:
+        return out | {"verdict": "no catalog"}
     h = cutout(r["ra"], r["dec"], int(r.get("sector") or T.SECTOR))
     if h is None:
         return out | {"verdict": "no cutout"}
@@ -124,7 +145,7 @@ def one(r):
         out.update(offset_px=round(offset, 2), offset_arcsec=round(offset * PIXEL, 1), cent_ra=round(float(ra), 5), cent_dec=round(float(dec), 5))
         if snr.max() < 4:
             return out | {"verdict": "no signal"}
-        near = source(r, float(ra), float(dec))
+        near = source(r, float(ra), float(dec), stars)
         out.update(near)
         # on target: the centroid is within one pixel of the star and no other star that could make the dip is nearer to it
         if offset > 1.0:

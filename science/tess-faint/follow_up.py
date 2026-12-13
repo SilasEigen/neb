@@ -6,8 +6,8 @@ hunt, the same dip in every other TESS sector that observed the star, and the ca
 Depth: median outside the dip minus median inside, at the ephemeris of the hunt, for all events, the odd ones, the
 even ones, and at half a period (a secondary eclipse). Sectors: for each sector, an 11 x 11 pixel cutout, the sum
 of the 3 x 3 pixels on the star, and the best period within 2% of the hunt's; the depth is that of the raw sum, so
-it is diluted by the sky and the neighbors. Catalogs: VizieR tables within 8 arcsec, and the TESS objects of
-interest of the NASA Exoplanet Archive by TIC number.
+it is diluted by the sky and the neighbors. Catalogs: VizieR tables within 8 arcsec, the TESS objects of
+interest of the NASA Exoplanet Archive by TIC number, and the variables of VSX within 4 arcmin at the same period.
 """
 import csv
 import io
@@ -73,9 +73,28 @@ def sectors(ra, dec, period, dur):
     return out
 
 
-def catalogs(ra, dec, tic):
-    """the rows of each catalog within 8 arcsec, and the TESS objects of interest of this TIC"""
-    found = {}
+def neighbours(ra, dec, period, radius=240.0):
+    """the variable stars of VSX within `radius` arcsec whose period is `period`, its half or its double within 1%, as
+    "name (period d, separation\")": a bright eclipsing binary leaks into the light curves of stars two arcminutes away
+    (a TESS pixel is 21 arcsec). Read from the AAVSO, which also answers when VizieR does not."""
+    q = "https://www.aavso.org/vsx/index.php?view=api.list&ra=%.6f&dec=%.6f&radius=%.6f&format=json" % (float(ra), float(dec), radius / 3600)
+    rows = json.loads(get(q, 120)).get("VSXObjects", {}).get("VSXObject", []) or []
+    out = []
+    for o in rows:
+        try:
+            p, a, d = float(o["Period"]), float(o["RA2000"]), float(o["Declination2000"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if any(abs(p / m - period) < 0.01 * period for m in (0.5, 1.0, 2.0)):
+            sep = 3600.0 * np.hypot((a - float(ra)) * np.cos(np.radians(float(dec))), d - float(dec))
+            out.append('%s (%s d, %.0f")' % (o.get("Name", "?"), o["Period"], sep))
+    return out
+
+
+def catalogs(ra, dec, tic, period=None):
+    """the rows of each catalog within 8 arcsec, the TESS objects of interest of this TIC, and with `period` the
+    variables of VSX nearby at that period; raises when a service does not answer"""
+    found = {"VSX, same period nearby": neighbours(ra, dec, period)} if period else {}
     for name, table in CATALOGS:
         q = "https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=%s&-c=%s%%20%s%s&-c.rs=8&-out.max=5" % (table, ra, "%2B" if float(dec) >= 0 else "", dec)
         lines = [l for l in get(q).decode("utf-8", "replace").splitlines() if l and not l.startswith("#")]
@@ -94,7 +113,7 @@ def main():
     out = {"gaia": gaia, "tic": r["tic"], "tmag": r["tmag"], "ra": r["ra"], "dec": r["dec"], "period": period, "t0": t0, "dur_h": dur * 24,
            "depth": dict(zip(("all", "odd", "even", "half_period"), (depth(t, flat, period, t0, dur), depth(t, flat, period, t0, dur, parity=1),
                                                                    depth(t, flat, period, t0, dur, parity=0), depth(t, flat, period, t0, dur, shift=0.5 * period)))),
-           "sectors": sectors(r["ra"], r["dec"], period, dur), "catalogs": catalogs(r["ra"], r["dec"], r["tic"])}
+           "sectors": sectors(r["ra"], r["dec"], period, dur), "catalogs": catalogs(r["ra"], r["dec"], r["tic"], period)}
     with open(os.path.join(T.RES, "follow-up-%s.json" % gaia), "w") as f:
         json.dump(out, f, indent=1)
     print(json.dumps(out["depth"]))

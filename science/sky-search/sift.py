@@ -114,14 +114,15 @@ def listed(ra, dec, tic, period):
 
 def recheck(con, limit=1):
     """what a service that did not answer left undecided: a signal put on its star without the Gaia stars around goes
-    back to the pixel queue, and the catalogs are asked again for a decided signal they did not answer for, `limit`
-    signals at most, and none after a service fails to answer. Returns how many it asked."""
+    back to the pixel queue, and the catalogs are asked again for a decided signal they did not answer for or that was
+    checked before Gaia DR4 was among them, `limit` signals at most, and none after a service fails to answer. Returns
+    how many it asked."""
     asked, away = 0, False
     for batch, idx, verdict, detail in con.execute("select batch, idx, verdict, detail from signal where verdict in ('on target', 'blend')").fetchall():
         d = json.loads(detail)
         if "source" not in d:  # decided before the Gaia archive of ESA stood in for VizieR
             con.execute("update signal set verdict = '', detail = '{}' where batch = ? and idx = ?", (batch, idx))
-        elif "checked" not in d and asked < limit and not away:
+        elif ("checked" not in d or not d.get("dr4")) and asked < limit and not away:  # checked before Gaia DR4: asked again
             asked += 1
             tic, ra, dec = con.execute("select tic, ra, dec from curve where batch = ? and idx = ?", (batch, idx)).fetchone()
             period = con.execute("select period from signal where batch = ? and idx = ?", (batch, idx)).fetchone()[0]
@@ -130,7 +131,7 @@ def recheck(con, limit=1):
                 away = True
                 continue
             con.execute("update signal set detail = ? where batch = ? and idx = ?",
-                        (json.dumps(d | {"catalogs": names, "checked": time.time()}, separators=(",", ":")), batch, idx))
+                        (json.dumps(d | {"catalogs": names, "checked": time.time(), "dr4": 1}, separators=(",", ":")), batch, idx))
     con.commit()
     return asked
 
@@ -198,7 +199,7 @@ def pixels(con, every=60.0, limit=None):
             detail["curve"] = fold(x, scale, {"period": period, "t0": t0 - start, "dur_h": dur_h})
             names = listed(ra, dec, tic, period)
             if names is not None:  # otherwise recheck() asks again
-                detail["catalogs"], detail["checked"] = names, time.time()
+                detail["catalogs"], detail["checked"], detail["dr4"] = names, time.time(), 1
         con.execute("update signal set verdict = ?, detail = ?, at = ? where batch = ? and idx = ?",
                     (out["verdict"], json.dumps(detail, separators=(",", ":")), time.time(), batch, idx))
         con.commit()
@@ -362,6 +363,17 @@ def check():
     import types
 
     import batch_server as B
+    import gaia_dr4
+    gaia_dr4.check_offline()  # pyarrow is there, or the catalogs would never answer
+    # VizieR with its database away answers 200 with error lines: that is no answer, not an empty catalog
+    head = "#\n#INFO\tservice_protocol=ASU\n"
+    assert T.vizier_rows(head + "Source\tGmag\n\t\n----\t----\n1\t15.7\n") == ["1\t15.7"]
+    assert T.vizier_rows(head + "Source\tGmag\n\t\n----\t----\n") == []
+    try:
+        T.vizier_rows(head + "#INFO\tError=The database is not currently reachable.\t\n")
+        raise AssertionError("an error answer read as an empty catalog")
+    except IOError:
+        pass
     con = sqlite3.connect(":memory:")
     con.executescript(B.SCHEMA)
     rng = np.random.default_rng(3)
@@ -403,6 +415,13 @@ def check():
     assert recheck(con, 5) == 1 and feed(con)["signals"][0]["status"] == "unknown"
     listed_by["answer"] = []
     assert recheck(con, 5) == 1 and feed(con)["signals"][0]["status"] == "unchecked" and recheck(con, 5) == 0
+    # a signal checked before Gaia DR4 was among the catalogs is asked once more
+    d = json.loads(con.execute("select detail from signal where gaia = '0'").fetchone()[0])
+    del d["dr4"]
+    con.execute("update signal set detail = ? where gaia = '0'", (json.dumps(d),))
+    listed_by["answer"] = ["Gaia DR4 eclipsing binaries"]
+    assert recheck(con, 5) == 1 and feed(con)["signals"][0]["status"] == "cataloged" and recheck(con, 5) == 0
+    listed_by["answer"] = []
     # a signal put on its star while the Gaia stars were not known goes back to the queue
     d = json.loads(con.execute("select detail from signal where gaia = '0'").fetchone()[0])
     del d["source"]

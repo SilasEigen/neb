@@ -59,13 +59,15 @@ def frames(h):
 
 def gaia_stars(ra, dec):
     """the Gaia DR3 stars within 45 arcsec as (source, ra, dec, G): from VizieR, from the archive of ESA when VizieR does
-    not answer, None when neither does"""
+    not answer, None when neither does. The star itself is always within 45 arcsec, so an empty list is a service
+    that did not answer: VizieR sometimes sends one."""
     q = ("https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=I/355/gaiadr3&-c=%s%%20%s%s&-c.rs=45&-out.max=400&-out=Source,RA_ICRS,DE_ICRS,Gmag"
          % (ra, "%2B" if float(dec) >= 0 else "", dec))
     try:
-        lines = [l.split("\t") for l in urllib.request.urlopen(urllib.request.Request(q, headers=T.UA), timeout=120).read().decode().splitlines()
-                 if l and not l.startswith("#")][3:]
-        return [(s.strip(), float(a), float(d), float(g)) for s, a, d, g in lines if g.strip()]
+        lines = [l.split("\t") for l in T.vizier(q, 120)]
+        stars = [(s.strip(), float(a), float(d), float(g)) for s, a, d, g in lines if g.strip()]
+        if stars:
+            return stars
     except Exception:
         pass
     q = ("select source_id, ra, dec, phot_g_mean_mag from gaiadr3.gaia_source where phot_g_mean_mag is not null and "
@@ -73,7 +75,7 @@ def gaia_stars(ra, dec):
     try:
         url = "https://gea.esac.esa.int/tap-server/tap/sync?" + urllib.parse.urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "QUERY": q})
         lines = urllib.request.urlopen(urllib.request.Request(url, headers=T.UA), timeout=120).read().decode().strip().splitlines()[1:]
-        return [(s, float(a), float(d), float(g)) for s, a, d, g in (l.split(",") for l in lines)]
+        return [(s, float(a), float(d), float(g)) for s, a, d, g in (l.split(",") for l in lines)] or None
     except Exception:
         return None
 

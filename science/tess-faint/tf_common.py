@@ -25,6 +25,22 @@ DATA = os.environ.get("NEB_TESS_FAINT_DATA", os.path.join(HERE, "data"))
 RES = os.path.join(HERE, "results")
 MODEL = os.path.join(RES, "neb-tess-mainnet-block11457.json")
 UA = {"user-agent": "neb-science"}
+
+
+def vizier_rows(text):
+    """the data lines of a VizieR answer in tab-separated values (after the header, the units and the dashes); raises
+    when VizieR reports an error: when its database is not reachable it still answers 200, with "#INFO Error=..."
+    lines and no rows, which must not read as a catalog that lists nothing"""
+    lines = text.splitlines()
+    error = next((l for l in lines if l.startswith("#INFO\tError=")), None)
+    if error:
+        raise IOError("VizieR: " + error.split("=", 1)[1].strip())
+    return [l for l in lines if l and not l.startswith("#")][3:]
+
+
+def vizier(url, timeout=240):
+    import urllib.request
+    return vizier_rows(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout).read().decode("utf-8", "replace"))
 SECTOR = 40
 ARCH = 1  # the convolutional network of both slots of the main network (spec/nebhash-v2.md section 3)
 

@@ -116,7 +116,9 @@ pixels, so they are diluted, and the period is fitted sector by sector.
 Catalogs with no entry within 8 arcsec: Gaia DR3 eclipsing binaries, two-body orbits and variable classes, ASAS-SN,
 ZTF periodic variables, ATLAS, Catalina, the TESS eclipsing binary catalog, VSX. It is not a TESS object of
 interest, and the Kepler Eclipsing Binary Catalog has no entry for KIC 3740108. SIMBAD and the literature were not
-searched, so this is a star absent from those lists, not a new one.
+searched, so this is a star absent from those lists, not a new one. Gaia DR4, released in December 2026, classes it
+as an eclipsing binary (class ECL, probability 0.99). Until then the Gaia DR3 orbits and ASAS-SN were asked under
+table names VizieR does not have; asked again under the right ones, they still list nothing here.
 
 ## Second run: 5,000 light curves
 

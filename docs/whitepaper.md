@@ -11,9 +11,10 @@ rebuilds the model by replaying the shares listed in the blocks, so the model is
 verified by re-execution, with no proof system. On a network of one hidden layer an attempt costs about 0.5 ms of one CPU
 core; in simulation that network reaches 96.0% test accuracy on MNIST, and 95.7% with the one-block delay of the
 protocol, and on the node software 10 pools reach 89.9% after 300 blocks, the accuracy of a single pool. The public test
-network trains two models on scientific data, transit signals of the Kepler mission and retinal scans, which the chain
+network trained two models on scientific data, transit signals of the Kepler mission and retinal scans, which the chain
 moved to convolutional networks at a block height; trained by independent miners, they reached 87.0% and 67.8% about
-830 blocks later.
+830 blocks later. The main network trains two convolutional networks from block 0, one on the Kepler signals and one on
+signals found in the light curves of the TESS mission.
 
 ## 1. Introduction
 
@@ -130,7 +131,10 @@ ancestors. The difficulty rule is ASERT (`spec/node.md` section 6.2).
 ### 3.1 Several models and convolutional networks
 
 A network may hold `K` models, each with its own dataset in one set file pinned by its hash. A block of height `h` works
-on the model of slot `h mod K`, and its shares train that model (`spec/shares.md` sections 11.2 and 11.6). A slot moves to
+on the model of slot `h mod K`, and its shares train that model (`spec/shares.md` sections 11.2 and 11.6). On the main
+network this holds up to block 30419. From block 30420 an attempt takes 16 samples for each slot and hashes the digests
+of all `K` slots into one ticket, so every block costs the same attempt; the model step trains one slot per height, as
+before (`spec/combined-ticket.md`). A slot moves to
 another dataset or another network at a height fixed in the network parameters, on the same chain: its model starts again
 from an initial state derived from that height, and the blocks, the share lists and the coins stay as they are
 (`spec/shares.md` section 11.7).
@@ -400,7 +404,15 @@ signals, of which 86.6% are junk, and finds 9 eclipses in 10; it has not been me
 block pays each lock a tenth of the balance it held on each of the two test networks, as coinbase outputs that
 mature after 100 blocks; the lists are rebuilt from the published chains (`docs/carry-over.md`). Nodes find each
 other through public relays and then through the addresses their peers reached (`spec/node.md` section 8.4).
-Parameters and operation are in `docs/mainnet.md`, and those of the test network in `docs/testnet.md`.
+
+Two upgrades changed the rules on the same chain: the combined ticket of section 3.1 from block 30420, and from block
+41940 an easier target for a late block and post-quantum key locks. A block dated 900 s or more after the newest of the
+last 11 block times meets the target of its `bits` doubled, and doubled once more every 120 s, at most 5 times, which
+bounds the wait for the next block after most of the hash rate leaves (`spec/node.md` section 6.2). Lock type 3 is an
+address that an SLH-DSA-SHA2-128s signature (FIPS 205) spends, or that needs both an Ed25519 and an ML-DSA-65 signature
+(FIPS 204); the owner of an existing address can close it to Ed25519 signatures and give it one of these keys, and the
+address stays the same (`spec/pq-locks.md`). Parameters and operation are in `docs/mainnet.md`, and those of the test
+network in `docs/testnet.md`.
 
 ## 9. Assumptions and scope
 
@@ -442,6 +454,8 @@ Assumption A.
 - J. O'Connor, J.-P. Aumasson, S. Neves, Z. Wilcox-O'Hearn. BLAKE3: one function, fast everywhere. Specification, 2020.
 - D. J. Bernstein. ChaCha, a variant of Salsa20. 2008.
 - D. J. Bernstein, N. Duif, T. Lange, P. Schwabe, B.-Y. Yang. High-speed high-security signatures. Journal of Cryptographic Engineering 2, 2012 (Ed25519).
+- NIST. FIPS 204: Module-Lattice-Based Digital Signature Standard. 2024 (ML-DSA).
+- NIST. FIPS 205: Stateless Hash-Based Digital Signature Standard. 2024 (SLH-DSA).
 - M. Lundeberg. The aserti3-2d difficulty adjustment algorithm (absolutely scheduled exponentially rising targets).
 - Y. LeCun, C. Cortes, C. J. C. Burges. The MNIST database of handwritten digits.
 - NASA Exoplanet Archive. Kepler Q1-Q17 DR24 threshold-crossing events table.

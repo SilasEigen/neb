@@ -76,12 +76,20 @@ def sectors(ra, dec, period, dur):
     return out
 
 
+def vsx_rows(text):
+    """the objects of a VSX api.list answer: an empty field comes back as {"VSXObjects": []}, a field with stars as
+    {"VSXObjects": {"VSXObject": [...]}}."""
+    objs = json.loads(text).get("VSXObjects") or {}
+    rows = objs.get("VSXObject") if isinstance(objs, dict) else None
+    return [rows] if isinstance(rows, dict) else rows or []
+
+
 def neighbours(ra, dec, period, radius=240.0):
     """the variable stars of VSX within `radius` arcsec whose period is `period`, its half or its double within 1%, as
     "name (period d, separation\")": a bright eclipsing binary leaks into the light curves of stars two arcminutes away
     (a TESS pixel is 21 arcsec). Read from the AAVSO, which also answers when VizieR does not."""
     q = "https://www.aavso.org/vsx/index.php?view=api.list&ra=%.6f&dec=%.6f&radius=%.6f&format=json" % (float(ra), float(dec), radius / 3600)
-    rows = json.loads(get(q, 120)).get("VSXObjects", {}).get("VSXObject", []) or []
+    rows = vsx_rows(get(q, 120))
     out = []
     for o in rows:
         try:

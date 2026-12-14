@@ -374,6 +374,11 @@ def check():
         raise AssertionError("an error answer read as an empty catalog")
     except IOError:
         pass
+    # VSX answers an empty field with a list, not an object: that is no variable nearby, not an error
+    import follow_up
+    assert follow_up.vsx_rows('{"VSXObjects":[]}') == []
+    assert follow_up.vsx_rows('{"VSXObjects":{"VSXObject":[{"Name":"a"}]}}') == [{"Name": "a"}]
+    assert follow_up.vsx_rows('{"VSXObjects":{"VSXObject":{"Name":"a"}}}') == [{"Name": "a"}]
     con = sqlite3.connect(":memory:")
     con.executescript(B.SCHEMA)
     rng = np.random.default_rng(3)

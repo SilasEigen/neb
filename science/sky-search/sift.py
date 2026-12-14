@@ -374,6 +374,26 @@ def check():
         raise AssertionError("an error answer read as an empty catalog")
     except IOError:
         pass
+    # an error answer is asked again, a missing table is not
+    import io
+    import urllib.error
+    import urllib.request
+    answers, real = [], urllib.request.urlopen
+    urllib.request.urlopen = lambda req, timeout: answers.pop(0)
+    try:
+        error, good = head + "#INFO\tError=The database is not currently reachable.\t\n", head + "S\n\t\n-\n1\n"
+        answers[:] = [io.BytesIO(error.encode()), io.BytesIO(error.encode()), io.BytesIO(good.encode())]
+        assert T.vizier("https://vizier.invalid/q", pause=0) == ["1"] and not answers
+        gone = urllib.error.HTTPError("https://vizier.invalid/q", 404, "Not Found", None, None)
+        answers[:] = [gone]
+        urllib.request.urlopen = lambda req, timeout: (_ for _ in ()).throw(answers.pop(0))
+        try:
+            T.vizier("https://vizier.invalid/q", pause=0)
+            raise AssertionError("a missing table asked again")
+        except urllib.error.HTTPError:
+            assert not answers
+    finally:
+        urllib.request.urlopen = real
     # VSX answers an empty field with a list, not an object: that is no variable nearby, not an error
     import follow_up
     assert follow_up.vsx_rows('{"VSXObjects":[]}') == []

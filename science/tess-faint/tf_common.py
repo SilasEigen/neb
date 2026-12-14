@@ -38,9 +38,23 @@ def vizier_rows(text):
     return [l for l in lines if l and not l.startswith("#")][3:]
 
 
-def vizier(url, timeout=240):
+def vizier(url, timeout=240, tries=3, pause=20.0):
+    """the data lines of a VizieR query; an error answer or a 5xx is asked again up to `tries` times, `pause` seconds
+    apart, since the mirror drops one query in a few when it is loaded. A timeout is not asked again: it already took
+    `timeout` seconds."""
+    import time
+    import urllib.error
     import urllib.request
-    return vizier_rows(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout).read().decode("utf-8", "replace"))
+    for left in range(tries - 1, -1, -1):
+        try:
+            return vizier_rows(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout).read().decode("utf-8", "replace"))
+        except (urllib.error.HTTPError, IOError) as e:
+            brief = getattr(e, "code", 500) >= 500 and not isinstance(e, TimeoutError) and "timed out" not in str(e)
+            if not left or not brief:
+                raise
+            time.sleep(pause)
+
+
 SECTOR = 40
 ARCH = 1  # the convolutional network of both slots of the main network (spec/nebhash-v2.md section 3)
 

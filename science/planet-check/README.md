@@ -12,10 +12,13 @@ and reads the public catalogs. The validators then agree on one label:
 | `already known` | 1 |
 | `not enough data` | 0 |
 
+A dip someone already sent earns nothing a second time. A dip the NEB miners' sky search already published
+(https://neuralenginebyte.org/science/sky.json) gets its verdict, and its points stay for the miners' own submission.
+
 A `planet candidate` is a sorting result. Confirming a planet takes follow-up observations.
 
-The contract runs on GenLayer Studionet, a test network, at `0x5a3f7379460bd5cd53E7e5da50568D749E0250D7`:
-https://explorer-studio.genlayer.com/address/0x5a3f7379460bd5cd53E7e5da50568D749E0250D7
+The contract runs on GenLayer Studionet, a test network, at `0xa651eb2F0466AA64a9F4566faAe6a638284E7b41`:
+https://explorer-studio.genlayer.com/address/0xa651eb2F0466AA64a9F4566faAe6a638284E7b41
 
 Points count submissions. They can't be sent and are worth nothing.
 

@@ -27,7 +27,9 @@ This writes a new key to `~/.planet-hunt.key` (or to the path in `HUNT_KEY`), as
 
 ## 2. Pick a star and get its light curve
 
-Any star with a TGLC light curve works. The file is public:
+Any star with a TGLC light curve works, except the signals NEB miners already found. Their sky search publishes them at `https://neuralenginebyte.org/science/sky.json`, and the contract reads that file too: a dip listed there gets its verdict but earns no points for you. Look for your own.
+
+The light curve file is public:
 
 ```
 https://stpubdata.s3.amazonaws.com/mast/hlsp/tglc/s{sector:04}/cam{cam}-ccd{ccd}/{g[0:4]}/{g[4:8]}/{g[8:12]}/{g[12:16]}/hlsp_tglc_tess_ffi_gaiaid-{gaia}-s{sector:04}-cam{cam}-ccd{ccd}_tess_v1_llc.fits
@@ -69,7 +71,7 @@ The validators take a few minutes. The script prints the transaction hash, then 
 | `already known` | a TOI, a confirmed planet, a known variable or a Gaia DR4 eclipsing binary at this period | 1 |
 | `not enough data` | fewer than 3 transits, or MES under 7.1 | 0 |
 
-A dip someone already sent earns 0, and its entry carries `first`, the number of the entry that came before.
+A dip someone already sent earns 0, and its entry carries `first`, the number of the entry that came before. A dip in the NEB miners' sky search earns 0 too, and its entry carries `"miners": true`.
 
 A `planet candidate` is a sorting result. Call it a candidate when you report it. Confirming a planet takes follow-up observations, which this contract doesn't do.
 

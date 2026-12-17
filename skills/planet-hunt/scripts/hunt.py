@@ -18,7 +18,7 @@ import sys
 from genlayer_py import create_account, create_client
 from genlayer_py.chains import studionet
 
-CONTRACT = os.environ.get("PLANET_CHECK", "0x5a3f7379460bd5cd53E7e5da50568D749E0250D7")
+CONTRACT = os.environ.get("PLANET_CHECK", "0xa651eb2F0466AA64a9F4566faAe6a638284E7b41")
 KEY = os.environ.get("HUNT_KEY", os.path.join(os.path.expanduser("~"), ".planet-hunt.key"))
 
 

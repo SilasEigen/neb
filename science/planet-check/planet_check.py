@@ -1,4 +1,4 @@
-# v0.6.0
+# v0.7.0
 # { "Depends": "py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0" }
 """Planet check: a repeating dip in a TESS light curve, sorted the way an astronomer would.
 
@@ -8,7 +8,9 @@ the public catalogs. The label is one of LABELS. Weak signals, known objects and
 each validator picks between the other two, and validators must agree.
 
 The address that first submits a signal earns points for it (POINTS). The same star at the same period, half of it or
-twice it, earns nothing a second time. Points only count submissions: they cannot be sent and are worth nothing.
+twice it, earns nothing a second time. A signal the NEB miners already published in their sky search feed (FEED)
+earns nothing for another address: it gets its verdict, and the points stay for the miners' own submission. Points only
+count submissions: they cannot be sent and are worth nothing.
 
 Sources, each read where it is published: TGLC light curves and the TESS Input Catalog at MAST
 (doi:10.17909/610m-9474), Gaia DR4 at the ESA Gaia archive, VSX at AAVSO, NASA Exoplanet Archive.
@@ -28,6 +30,7 @@ ESA = "https://gea.esac.esa.int/tap-server/tap/sync?REQUEST=doQuery&LANG=ADQL&FO
 MAST = "https://mast.stsci.edu/api/v0/invoke?request="  # TESS Input Catalog
 VSX = "https://vsx.aavso.org/index.php?view=api.list&format=json&"  # AAVSO variable star index
 NEA = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?format=json&query="
+FEED = "https://neuralenginebyte.org/science/sky.json"  # the signals of the NEB miners' sky search, as the site shows them
 MODEL_SHA256 = "4454d7734c15b80b431ab22306b9f7ab8b57e1872d7a15da3317b9d303448008"  # tess.bin, NEB block 15,899
 LABELS = ("planet candidate", "likely eclipsing binary", "blend", "already known", "not enough data")
 POINTS = {"planet candidate": 10, "likely eclipsing binary": 3, "blend": 1, "already known": 1, "not enough data": 0}
@@ -366,12 +369,30 @@ def catalogs(tic, gaia, p):
 
 
 # --- the check -----------------------------------------------------------------------------------------------------
+def listed(signals, tic, gaia, p):
+    """True when the miners' feed already holds this dip: the star itself, the star the dip comes from, or a star
+    that shows the same dip, at the same period (same_signal)"""
+    for s in signals:
+        try:
+            star = (s.get("tic") == tic or tic in (s.get("also") or [])
+                    or gaia in (str(s.get("gaia", "")), str(s.get("source", ""))))
+            if star and same_signal(p, float(s["period"])):
+                return True
+        except (AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError):
+            continue  # a row the feed wrote in another shape
+    return False
+
+
 def facts(w, tic, gaia, sector, cam, ccd, p):
+    signals = get_json(FEED).get("signals")
+    if not isinstance(signals, list):
+        raise gl.vm.UserError("the miners' feed has no list of signals")
     t, f = read_tglc(get(tglc_url(gaia, sector, cam, ccd)))
     if len(t) < 500:
-        return {"points": len(t)}
+        return {"points": len(t), "miners": listed(signals, tic, gaia, p)}
     out, t0, dur = measure(t, f, p)
     out["points"] = len(t)
+    out["miners"] = listed(signals, tic, gaia, p)
     out["model_margin"] = margin(w, views(t, detrend(t, f, p, t0, dur), p, t0, dur * 24.0))
     out.update(catalogs(tic, gaia, p))
     if out["rstar_x100"] > 0 and out["depth_ppm"] > 0:  # companion radius in Jupiter radii, from depth = (r / R)^2
@@ -462,9 +483,10 @@ class PlanetCheck(gl.contract.Contract):
     points: TreeMap[str, gl.u256]  # lowercase address -> points
     seen: TreeMap[str, str]  # TIC -> "index:period,..." of the entries that earned points
     players: DynArray[str]  # addresses with points, in order of first credit
+    owner: str  # lowercase address that deployed the contract: the one the NEB sky search submits from
 
     def __init__(self):
-        pass
+        self.owner = gl.message.sender_address.as_hex.lower()
 
     @gl.public.write
     def set_model(self, weights: bytes) -> None:
@@ -509,7 +531,8 @@ class PlanetCheck(gl.contract.Contract):
         key = str(tic)
         seen = self.seen.get(key, "")
         first = earlier(seen, p)
-        earned = POINTS[r["label"]] if first < 0 else 0
+        held = bool(r["facts"].get("miners")) and by.lower() != self.owner  # the miners published it first
+        earned = POINTS[r["label"]] if first < 0 and not held else 0
         if earned:
             self.seen[key] = (seen + "," if seen else "") + "%d:%s" % (index, period)
             who = by.lower()
@@ -518,7 +541,8 @@ class PlanetCheck(gl.contract.Contract):
             self.points[who] = self.points.get(who, 0) + earned
         self.entries.append(json.dumps({"tic": tic, "gaia": gaia, "sector": sector, "cam": cam, "ccd": ccd,
                                         "period": period, "by": by, "points": earned,
-                                        "first": first if first >= 0 else None, **r}, sort_keys=True))
+                                        "first": first if first >= 0 else None, "miners": held, **r},
+                                       sort_keys=True))
         return index
 
     @gl.public.view

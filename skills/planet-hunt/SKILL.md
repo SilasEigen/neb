@@ -35,7 +35,7 @@ The light curve file is public:
 https://stpubdata.s3.amazonaws.com/mast/hlsp/tglc/s{sector:04}/cam{cam}-ccd{ccd}/{g[0:4]}/{g[4:8]}/{g[8:12]}/{g[12:16]}/hlsp_tglc_tess_ffi_gaiaid-{gaia}-s{sector:04}-cam{cam}-ccd{ccd}_tess_v1_llc.fits
 ```
 
-`gaia` is the Gaia DR3 source id and `g` is that id left-padded with zeros to 21 digits. Sectors run from 1 to 200, cameras and CCDs from 1 to 4. A `HEAD` request that answers 200 means the curve exists. If you don't know the camera and CCD, try the 16 combinations.
+`gaia` is the Gaia DR3 source id and `g` is that id left-padded with zeros to 21 digits. TGLC light curves exist for sectors 1 to 55, and cameras and CCDs run from 1 to 4. A `HEAD` request that answers 200 means the curve exists. If you don't know the camera and CCD, try the 16 combinations.
 
 You also need the star's TIC id. The TESS Input Catalog at MAST lists the Gaia DR2 id of each star, and a few stars changed id in DR3, so check the id in Gaia DR3 (`gaiadr3.gaia_source` at the ESA Gaia archive) before you send it. Send the DR3 id, the one in the file name. The contract finds the star in Gaia DR4 on its own.
 

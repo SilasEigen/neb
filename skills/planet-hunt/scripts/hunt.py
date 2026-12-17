@@ -1,0 +1,86 @@
+"""Send a TESS star to the planet check contract on GenLayer Studionet, and read what came back.
+
+    python hunt.py wallet                                  create the key file if missing, fund it, print the address
+    python hunt.py first TIC PERIOD                        entry already credited for this dip, or -1
+    python hunt.py submit TIC GAIA SECTOR CAM CCD PERIOD   send a star, wait for the verdict, print it
+    python hunt.py show [INDEX]                            one verdict (default: the last)
+    python hunt.py score [ADDRESS]                         points of an address (default: yours)
+    python hunt.py board                                   every address with points
+    python hunt.py appeal TX                               ask a larger jury to vote again on a decided transaction
+
+Needs genlayer-py. The key file is HUNT_KEY (default ~/.planet-hunt.key): Studionet test GEN only, keep it out of
+any repository. PLANET_CHECK overrides the contract address.
+"""
+import json
+import os
+import sys
+
+from genlayer_py import create_account, create_client
+from genlayer_py.chains import studionet
+
+CONTRACT = os.environ.get("PLANET_CHECK", "0x5a3f7379460bd5cd53E7e5da50568D749E0250D7")
+KEY = os.environ.get("HUNT_KEY", os.path.join(os.path.expanduser("~"), ".planet-hunt.key"))
+
+
+def client():
+    if not os.path.exists(KEY):
+        fd = os.open(KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, create_account().key.hex().encode())
+        os.close(fd)
+    acct = create_account(bytes.fromhex(open(KEY).read().strip().removeprefix("0x")))
+    return acct, create_client(chain=studionet, account=acct)
+
+
+def read(c, name, *args):
+    return c.read_contract(address=CONTRACT, function_name=name, args=list(args))
+
+
+def main(argv):
+    if not argv:
+        sys.exit(__doc__)
+    cmd, a = argv[0], argv[1:]
+    acct, c = client()
+    if cmd == "wallet":
+        if c.w3.eth.get_balance(acct.address) < 10 ** 17:
+            c.fund_account(acct.address, 10 ** 18)  # Studionet faucet: test GEN, no key, no purchase
+        print(acct.address, c.w3.eth.get_balance(acct.address) / 1e18, "test GEN")
+    elif cmd == "first":
+        print(read(c, "first_of", int(a[0]), a[1]))
+    elif cmd == "submit":
+        tic, gaia, sector, cam, ccd, period = int(a[0]), a[1], int(a[2]), int(a[3]), int(a[4]), a[5]
+        # the validators download the curve and read the catalogs at four archives: give them time
+        e = c.estimate_transaction_fees({"leaderTimeunitsAllocation": 600, "validatorTimeunitsAllocation": 600})
+        tx = c.write_contract(address=CONTRACT, function_name="submit", args=[tic, gaia, sector, cam, ccd, period],
+                              fees={"distribution": e["distribution"], "feeValue": e["feeValue"]})
+        print("tx", tx.hex() if hasattr(tx, "hex") else tx, flush=True)
+        r = c.wait_for_transaction_receipt(tx, wait_until="decided", interval=5000, retries=120)
+        print(r.get("status_name"), r.get("result_name"))
+        n = read(c, "count")
+        last = json.loads(read(c, "get", n - 1)) if n else {}
+        if last.get("by", "").lower() == acct.address.lower() and last.get("tic") == tic:
+            print(json.dumps(last, indent=1))
+        else:
+            print("nothing stored: the validators did not agree or a source did not answer. Try again later.")
+    elif cmd == "show":
+        n = read(c, "count")
+        if not n:
+            sys.exit("no verdict stored yet")
+        print(json.dumps(json.loads(read(c, "get", int(a[0]) if a else n - 1)), indent=1))
+    elif cmd == "score":
+        print(read(c, "score", a[0] if a else acct.address))
+    elif cmd == "board":
+        n = read(c, "players_count")
+        rows = [r for off in range(0, n, 100) for r in json.loads(read(c, "board", off, 100))]
+        for who, pts in sorted(rows, key=lambda r: -r[1]):
+            print(pts, who)
+    elif cmd == "appeal":
+        if not c.can_appeal(a[0]):
+            sys.exit("this transaction cannot be appealed (window closed, or not decided yet)")
+        print("charge", c.get_appeal_charge(a[0]) / 1e18, "test GEN")
+        print("appeal sent", c.appeal_transaction(a[0]))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

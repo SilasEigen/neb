@@ -8,7 +8,7 @@ publish = false
 
 # The Plonky3 crates are pinned: the verifier is a consensus rule.
 [dependencies]
-bincode = "1"
+bincode = "3"
 blake3 = "1"
 curve25519-dalek = "5"
 p3-air = "=0.8.0"

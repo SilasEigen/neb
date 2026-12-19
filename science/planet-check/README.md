@@ -15,10 +15,26 @@ and reads the public catalogs. The validators then agree on one label:
 A dip someone already sent earns nothing a second time. A dip the NEB miners' sky search already published
 (https://neuralenginebyte.org/science/sky.json) gets its verdict, and its points stay for the miners' own submission.
 
+Before a dip can be a `planet candidate`, the contract runs two more checks. The PSF flux of the same file has to show
+at least half of the dip, and when the star has a light curve in another sector, the dip has to come back there.
+A dip that fails either check is `not enough data`.
+
 A `planet candidate` is a sorting result. Confirming a planet takes follow-up observations.
 
-The contract runs on GenLayer Studionet, a test network, at `0xa651eb2F0466AA64a9F4566faAe6a638284E7b41`:
-https://explorer-studio.genlayer.com/address/0xa651eb2F0466AA64a9F4566faAe6a638284E7b41
+## Two contracts
+
+`planet_check.py` is the checker. It measures a star and hands the verdict to `planet_registry.py`, which keeps the
+list of verdicts and the points. A newer checker can replace this one, and the verdicts already written stay in
+the registry, each with the address and the name of the checker that gave it. The registry also holds the
+verdicts of the earlier checker, `0xa651eb2F0466AA64a9F4566faAe6a638284E7b41`, in their original order, each with
+its transaction.
+
+Both run on GenLayer Studionet, a test network:
+
+- Checker: `0x009981A96a0bC492586E3Ea012Ac121B08845466`
+  https://explorer-studio.genlayer.com/address/0x009981A96a0bC492586E3Ea012Ac121B08845466
+- Registry: `0x8f76860dab154d7049c5047a8109425c3BeDeE6B`
+  https://explorer-studio.genlayer.com/address/0x8f76860dab154d7049c5047a8109425c3BeDeE6B
 
 Points count submissions. They can't be sent and are worth nothing.
 

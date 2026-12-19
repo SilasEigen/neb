@@ -9,16 +9,19 @@
     python hunt.py appeal TX                               ask a larger jury to vote again on a decided transaction
 
 Needs genlayer-py. The key file is HUNT_KEY (default ~/.planet-hunt.key): Studionet test GEN only, keep it out of
-any repository. PLANET_CHECK overrides the contract address.
+any repository. PLANET_CHECK overrides the address of the checker (stars are sent to it), PLANET_REGISTRY the address
+of the registry (verdicts and points are read from it).
 """
 import json
 import os
 import sys
+import time
 
 from genlayer_py import create_account, create_client
 from genlayer_py.chains import studionet
 
-CONTRACT = os.environ.get("PLANET_CHECK", "0xa651eb2F0466AA64a9F4566faAe6a638284E7b41")
+CONTRACT = os.environ.get("PLANET_CHECK", "0x009981A96a0bC492586E3Ea012Ac121B08845466")  # the checker
+REGISTRY = os.environ.get("PLANET_REGISTRY", "0x8f76860dab154d7049c5047a8109425c3BeDeE6B")  # the registry
 KEY = os.environ.get("HUNT_KEY", os.path.join(os.path.expanduser("~"), ".planet-hunt.key"))
 
 
@@ -32,7 +35,7 @@ def client():
 
 
 def read(c, name, *args):
-    return c.read_contract(address=CONTRACT, function_name=name, args=list(args))
+    return c.read_contract(address=REGISTRY, function_name=name, args=list(args))
 
 
 def main(argv):
@@ -49,18 +52,24 @@ def main(argv):
     elif cmd == "submit":
         tic, gaia, sector, cam, ccd, period = int(a[0]), a[1], int(a[2]), int(a[3]), int(a[4]), a[5]
         # the validators download the curve and read the catalogs at four archives: give them time
+        start = read(c, "count")  # the verdict of this send will be at this place or after it
         e = c.estimate_transaction_fees({"leaderTimeunitsAllocation": 600, "validatorTimeunitsAllocation": 600})
         tx = c.write_contract(address=CONTRACT, function_name="submit", args=[tic, gaia, sector, cam, ccd, period],
                               fees={"distribution": e["distribution"], "feeValue": e["feeValue"]})
         print("tx", tx.hex() if hasattr(tx, "hex") else tx, flush=True)
         r = c.wait_for_transaction_receipt(tx, wait_until="decided", interval=5000, retries=120)
         print(r.get("status_name"), r.get("result_name"))
+        if r.get("result_name") not in ("MAJORITY_AGREE", "AGREE"):
+            sys.exit("nothing stored: the validators did not agree or a source did not answer. Try again later.")
         n = read(c, "count")
-        last = json.loads(read(c, "get", n - 1)) if n else {}
-        if last.get("by", "").lower() == acct.address.lower() and last.get("tic") == tic:
-            print(json.dumps(last, indent=1))
-        else:
-            print("nothing stored: the validators did not agree or a source did not answer. Try again later.")
+        for _ in range(40):  # the checker hands the verdict to the registry in a second transaction: wait for it
+            for i in range(n - 1, start - 1, -1):
+                e = json.loads(read(c, "get", i))
+                if e.get("by", "").lower() == acct.address.lower() and e.get("tic") == tic and e.get("period") == period:
+                    return print(json.dumps(e, indent=1))
+            time.sleep(15)
+            n = read(c, "count")
+        print("accepted, and the verdict is not in the registry yet (%d entries). Read it later: python hunt.py show" % n)
     elif cmd == "show":
         n = read(c, "count")
         if not n:

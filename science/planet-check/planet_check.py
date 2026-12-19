@@ -7,10 +7,15 @@ TGLC light curve, finds the dip at that period, measures it, runs the TESS model
 the public catalogs. The label is one of LABELS. Weak signals, known objects and blends get theirs by rule; the AI of
 each validator picks between the other two, and validators must agree.
 
-The address that first submits a signal earns points for it (POINTS). The same star at the same period, half of it or
-twice it, earns nothing a second time. A signal the NEB miners already published in their sky search feed (FEED)
-earns nothing for another address: it gets its verdict, and the points stay for the miners' own submission. Points only
-count submissions: they cannot be sent and are worth nothing.
+A dip that no rule sorts gets two more looks before the AI is asked: the second brightness measurement of the same
+file (PSF flux) must show at least half of it, and when the star has a light curve in another sector the dip must
+come back there. A dip the PSF flux lacks still passes when another sector shows it in both fluxes; one that fails is
+"not enough data".
+
+The verdict is written in a registry contract (planet_registry.py), which keeps the list and the points: this checker
+can be replaced without losing what was found. The points of a label are in POINTS. A signal the NEB miners already
+published in their sky search feed (FEED) earns nothing for another address: it gets its verdict, and the points stay
+for the miners' own submission.
 
 Sources, each read where it is published: TGLC light curves and the TESS Input Catalog at MAST
 (doi:10.17909/610m-9474), Gaia DR4 at the ESA Gaia archive, VSX at AAVSO, NASA Exoplanet Archive.
@@ -23,11 +28,11 @@ import struct
 import urllib.parse
 
 import genlayer as gl
-from genlayer.storage import DynArray, TreeMap
 
 TGLC = "https://stpubdata.s3.amazonaws.com/mast/hlsp/tglc/"
 ESA = "https://gea.esac.esa.int/tap-server/tap/sync?REQUEST=doQuery&LANG=ADQL&FORMAT=json&QUERY="  # Gaia archive
 MAST = "https://mast.stsci.edu/api/v0/invoke?request="  # TESS Input Catalog
+CUT = "https://mast.stsci.edu/tesscut/api/v0.1/sector?"  # the sectors, cameras and CCDs that saw a position
 VSX = "https://vsx.aavso.org/index.php?view=api.list&format=json&"  # AAVSO variable star index
 NEA = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?format=json&query="
 FEED = "https://neuralenginebyte.org/science/sky.json"  # the signals of the NEB miners' sky search, as the site shows them
@@ -97,8 +102,8 @@ def header(d, pos):
         pos += 2880
 
 
-def read_tglc(d):
-    """time and median-normalized calibrated aperture flux of the unflagged points"""
+def read_tglc(d, name="cal_aper_flux"):
+    """time and median-normalized calibrated flux (aperture, or PSF) of the unflagged points"""
     _, pos = header(d, 0)
     c, pos = header(d, pos)
     width, rows = int(c["NAXIS1"]), int(c["NAXIS2"])
@@ -108,13 +113,15 @@ def read_tglc(d):
     for n in range(1, int(c["TFIELDS"]) + 1):
         fmt += {"D": "d", "E": "f", "J": "i", "I": "h", "K": "q", "B": "B"}[c["TFORM%d" % n].strip()[-1]]
         col[c["TTYPE%d" % n].strip()] = n - 1
-    it, iflux, i1, i2 = col["time"], col["cal_aper_flux"], col["TESS_flags"], col["TGLC_flags"]
+    it, iflux, i1, i2 = col["time"], col[name], col["TESS_flags"], col["TGLC_flags"]
     t, f = [], []
     for r in struct.iter_unpack(fmt, d[pos:pos + width * rows]):
         x, y = r[it], r[iflux]
         if x == x and y == y and abs(x) < 1e300 and abs(y) < 1e300 and y > 0 and r[i1] == 0 and r[i2] == 0:
             t.append(x)
             f.append(y)
+    if not f:
+        return t, f
     m = med(f)
     return t, [y / m for y in f]
 
@@ -227,6 +234,34 @@ def measure(t, f, p):
     if mid and depth > 0:
         out["shape_x100"] = round(100 * sum(x[1] for x in mid) / len(mid) / depth)
     return out, t0, dur
+
+
+def depth_at(t, f, p, t0, dur):
+    """mean depth in ppm of the events at a known epoch and duration, or None without enough points"""
+    if len(t) < 500:
+        return None
+    tc, fc = clean(t, flatten(t, f))
+    ev = events(tc, fc, p, t0, dur, cadence(t))
+    return round(1e6 * sum(x[1] for x in ev) / len(ev)) if ev else None
+
+
+def second_sector(gaia, sector, ra, de, p):
+    """the dip at period p in the first other sector that has a light curve of this star, or None"""
+    rows = get_json(CUT + "ra=%.6f&dec=%.6f" % (ra, de)).get("results") or []
+    for r in rows[:8]:
+        s = int(r["sector"])
+        if s == sector:
+            continue
+        got = gl.nondet.web.get(tglc_url(gaia, s, int(r["camera"]), int(r["ccd"])), headers={"User-Agent": "neb-planet-check"})
+        if got.status != 200 or not got.body:
+            continue  # no light curve of this star in that sector
+        t, f = read_tglc(got.body)
+        if len(t) < 500:
+            continue
+        m, t0, dur = measure(t, f, p)
+        return {"sector": s, "transits": m["transits"], "depth_ppm": m["depth_ppm"], "mes_x10": m["mes_x10"],
+                "psf_depth_ppm": depth_at(*read_tglc(got.body, "cal_psf_flux"), p, t0, dur)}
+    return None
 
 
 # --- the TESS model of the NEB miners ------------------------------------------------------------------------------
@@ -356,6 +391,7 @@ def catalogs(tic, gaia, p):
     match = [n for _, n, _, q in vsx if q and at_period(float(q), p)] + \
             ["Gaia DR4 %d (eclipsing binary)" % i for _, i, q in ebs if at_period(q, p)]
     return {
+        "ra": ra, "dec": de,  # for the caller, not a fact
         "gaia_dr4": str(dr4),
         "gmag_x100": round(100 * g),
         "neighbors": ["G %.3f at %.2f arcsec" % (float(m), d) for d, m in near][:5],
@@ -387,16 +423,23 @@ def facts(w, tic, gaia, sector, cam, ccd, p):
     signals = get_json(FEED).get("signals")
     if not isinstance(signals, list):
         raise gl.vm.UserError("the miners' feed has no list of signals")
-    t, f = read_tglc(get(tglc_url(gaia, sector, cam, ccd)))
+    raw = get(tglc_url(gaia, sector, cam, ccd))
+    t, f = read_tglc(raw)
     if len(t) < 500:
         return {"points": len(t), "miners": listed(signals, tic, gaia, p)}
     out, t0, dur = measure(t, f, p)
     out["points"] = len(t)
     out["miners"] = listed(signals, tic, gaia, p)
     out["model_margin"] = margin(w, views(t, detrend(t, f, p, t0, dur), p, t0, dur * 24.0))
-    out.update(catalogs(tic, gaia, p))
+    c = catalogs(tic, gaia, p)
+    ra, de = c.pop("ra"), c.pop("dec")
+    out.update(c)
     if out["rstar_x100"] > 0 and out["depth_ppm"] > 0:  # companion radius in Jupiter radii, from depth = (r / R)^2
         out["companion_rjup_x10"] = round(10 * math.sqrt(min(1.0, out["depth_ppm"] / 1e6)) * out["rstar_x100"] / 100 * 9.731)
+    out["psf_depth_ppm"] = depth_at(*read_tglc(raw, "cal_psf_flux"), p, t0, dur)
+    out["again"] = None
+    if by_rule(dict(out, psf_depth_ppm=None)) == ("", ""):  # only a dip no catalog sorts costs a second download
+        out["again"] = second_sector(gaia, sector, ra, de, p)
     return out
 
 
@@ -424,7 +467,21 @@ def by_rule(x):
     if x["toi"] or x["planet"] or x["variable_at_period"]:
         return "already known", "Listed in " + ", ".join(x["toi"] + x["planet"] + x["variable_at_period"]) + "."
     why = blend_reason(x)
-    return ("blend", why) if why else ("", "")
+    if why:
+        return "blend", why
+    again = x.get("again")
+    back = bool(again) and again["mes_x10"] >= 71 and 2 * again["depth_ppm"] >= x["depth_ppm"]
+    if again and again["transits"] >= 3 and not back:
+        return "not enough data", "The dip does not come back in sector %d (%.1f%% there, %.1f%% here)." % (
+            again["sector"], again["depth_ppm"] / 1e4, x["depth_ppm"] / 1e4)
+    psf = x.get("psf_depth_ppm")
+    # a PSF fit can fail in one sector: the dip still passes when another sector shows it in both fluxes. The aperture
+    # flux alone is not enough there: it carries slow drops of its own (TIC 126746834, sector 27: 22%, PSF flat)
+    both = back and again.get("psf_depth_ppm") is not None and 2 * again["psf_depth_ppm"] >= again["depth_ppm"]
+    if psf is not None and 2 * psf < x["depth_ppm"] and not both:
+        return "not enough data", "The dip is %.1f%% in the aperture flux and %.1f%% in the PSF flux of the same images." % (
+            x["depth_ppm"] / 1e4, psf / 1e4)
+    return "", ""
 
 
 PROMPT = """You sort a repeating dip in the light of a star, measured from a NASA TESS light curve. The JSON below holds
@@ -439,7 +496,8 @@ Respond only with JSON: {"label": "...", "reason": "one sentence"}
 """
 SCALE = {"odd_even_x10": ("odd_even_sigma", 10), "secondary_x10": ("secondary_sigma", 10), "shape_x100": ("shape", 100),
          "companion_rjup_x10": ("companion_rjup", 10), "mes_x10": ("mes", 10), "gmag_x100": ("target_gmag", 100),
-         "rstar_x100": ("rstar_rsun", 100), "depth_ppm": ("depth_percent", 1e4)}
+         "rstar_x100": ("rstar_rsun", 100), "depth_ppm": ("depth_percent", 1e4),
+         "psf_depth_ppm": ("psf_depth_percent", 1e4)}
 
 
 def readable(x):
@@ -467,26 +525,16 @@ def same_signal(p, q):
     return any(abs(p / q - r) < 0.01 * r for r in (0.5, 1.0, 2.0))
 
 
-def earlier(seen, p):
-    """index of the entry already credited for this dip, or -1; seen is "index:period,index:period" of one star"""
-    for item in seen.split(","):
-        if item:
-            i, q = item.split(":")
-            if same_signal(p, float(q)):
-                return int(i)
-    return -1
-
-
 class PlanetCheck(gl.contract.Contract):
     model: bytes
-    entries: DynArray[str]
-    points: TreeMap[str, gl.u256]  # lowercase address -> points
-    seen: TreeMap[str, str]  # TIC -> "index:period,..." of the entries that earned points
-    players: DynArray[str]  # addresses with points, in order of first credit
+    registry: str  # the planet_registry.py contract the verdicts are written in
     owner: str  # lowercase address that deployed the contract: the one the NEB sky search submits from
+    sent: gl.u256
 
-    def __init__(self):
+    def __init__(self, registry: str):
         self.owner = gl.message.sender_address.as_hex.lower()
+        self.registry = registry
+        self.sent = gl.u256(0)
 
     @gl.public.write
     def set_model(self, weights: bytes) -> None:
@@ -497,6 +545,7 @@ class PlanetCheck(gl.contract.Contract):
 
     @gl.public.write
     def submit(self, tic: int, gaia: str, sector: int, cam: int, ccd: int, period: str) -> int:
+        """checks the star and sends the verdict to the registry; returns how many verdicts this checker sent before"""
         if len(self.model) != 13000:
             raise gl.vm.UserError("the model is not loaded yet")
         p = float(period)
@@ -527,47 +576,19 @@ class PlanetCheck(gl.contract.Contract):
 
         r = gl.vm.run_nondet(leader, validator)
         by = gl.message.sender_address.as_hex
-        index = len(self.entries)
-        key = str(tic)
-        seen = self.seen.get(key, "")
-        first = earlier(seen, p)
         held = bool(r["facts"].get("miners")) and by.lower() != self.owner  # the miners published it first
-        earned = POINTS[r["label"]] if first < 0 and not held else 0
-        if earned:
-            self.seen[key] = (seen + "," if seen else "") + "%d:%s" % (index, period)
-            who = by.lower()
-            if who not in self.points:
-                self.players.append(who)
-            self.points[who] = self.points.get(who, 0) + earned
-        self.entries.append(json.dumps({"tic": tic, "gaia": gaia, "sector": sector, "cam": cam, "ccd": ccd,
-                                        "period": period, "by": by, "points": earned,
-                                        "first": first if first >= 0 else None, "miners": held, **r},
-                                       sort_keys=True))
-        return index
+        verdict = json.dumps({"tic": tic, "gaia": gaia, "sector": sector, "cam": cam, "ccd": ccd, "period": period,
+                              "by": by, "miners": held, **r}, sort_keys=True)
+        gl.contract.get_at(gl.types.Address(self.registry)).emit(on="finalized").record(verdict, 0 if held else POINTS[r["label"]])
+        n = int(self.sent)
+        self.sent = gl.u256(n + 1)
+        return n
+
+    @gl.public.view
+    def registry_address(self) -> str:
+        return self.registry
 
     @gl.public.view
     def count(self) -> int:
-        return len(self.entries)
-
-    @gl.public.view
-    def get(self, index: int) -> str:
-        return self.entries[index]
-
-    @gl.public.view
-    def score(self, address: str) -> int:
-        return self.points.get(address.lower(), 0)
-
-    @gl.public.view
-    def players_count(self) -> int:
-        return len(self.players)
-
-    @gl.public.view
-    def board(self, offset: int, limit: int) -> str:
-        """JSON list of [address, points] in order of first credit, at most 100 per call"""
-        rows = [[a, self.points[a]] for a in self.players[offset:offset + min(limit, 100)]]
-        return json.dumps(rows)
-
-    @gl.public.view
-    def first_of(self, tic: int, period: str) -> int:
-        """index of the entry credited for this star and period, or -1 when nobody has it yet"""
-        return earlier(self.seen.get(str(tic), ""), float(period))
+        """verdicts this checker sent to the registry"""
+        return int(self.sent)

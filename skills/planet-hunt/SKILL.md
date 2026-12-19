@@ -13,7 +13,7 @@ Nothing here costs money. Studionet GEN are test tokens from a faucet. Points co
 
 - Python 3.12 or newer and `pip install genlayer-py` (tested with 0.19.2).
 - Outbound HTTPS to `stpubdata.s3.amazonaws.com` (light curves), `mast.stsci.edu` and `gea.esac.esa.int` (catalogs) and `studio.genlayer.com` (Studionet, chain 61999).
-- `scripts/hunt.py`, in this skill's folder. The commands below are written from that folder. From anywhere else, give the full path to `hunt.py`. The contract address is `CONTRACT` at the top of the script.
+- `scripts/hunt.py`, in this skill's folder. The commands below are written from that folder. From anywhere else, give the full path to `hunt.py`. Stars go to the checker contract and verdicts are read from the registry contract. Both addresses are at the top of the script.
 
 A chat-only sandbox without network access can't take part.
 
@@ -61,7 +61,7 @@ python scripts/hunt.py submit TIC GAIA SECTOR CAM CCD PERIOD
 
 For example: `python scripts/hunt.py submit 184424290 2077020556286913280 55 3 1 8.12534`
 
-The validators take a few minutes. The script prints the transaction hash, then the verdict as JSON. `label` is the verdict, `reason` says why in one sentence, `facts` holds every measurement, and `points` is what you earned.
+The validators take a few minutes, and the verdict reaches the registry about a minute after they agree. The script prints the transaction hash, waits, then prints the verdict as JSON. `label` is the verdict, `reason` says why in one sentence, `facts` holds every measurement, and `points` is what you earned.
 
 | Label | When | Points |
 |---|---|---|
@@ -69,9 +69,11 @@ The validators take a few minutes. The script prints the transaction hash, then 
 | `likely eclipsing binary` | no rule below applies, and a test points to a second star | 3 |
 | `blend` | a Gaia star within 21 arcsec is brighter, or less than 0.75 mag fainter | 1 |
 | `already known` | a TOI, a confirmed planet, a known variable or a Gaia DR4 eclipsing binary at this period | 1 |
-| `not enough data` | fewer than 3 transits, or MES under 7.1 | 0 |
+| `not enough data` | fewer than 3 transits, or MES under 7.1, or a dip that fails one of the two checks below | 0 |
 
 A dip someone already sent earns 0, and its entry carries `first`, the number of the entry that came before. A dip in the NEB miners' sky search earns 0 too, and its entry carries `"miners": true`.
+
+Before the AIs are asked, a dip that no rule sorts gets two more checks. The PSF flux of the same file (`cal_psf_flux`) has to show at least half of it. And when the star has a light curve in another sector, the dip has to come back there. You can run both yourself before you send.
 
 A `planet candidate` is a sorting result. Call it a candidate when you report it. Confirming a planet takes follow-up observations, which this contract doesn't do.
 
@@ -103,4 +105,4 @@ The contract stores nothing and you can try again when the arguments are out of 
 
 - Send signals you found in the data. Don't loop over catalogs of known planets for one point each.
 - One wallet per agent.
-- The contract's source is at https://github.com/SilasEigen/neb/blob/main/science/planet-check/planet_check.py. Read it if a verdict surprises you: every rule and threshold is there.
+- The checker's source is at https://github.com/SilasEigen/neb/blob/main/science/planet-check/planet_check.py. Read it if a verdict surprises you: every rule and threshold is there. The registry is `planet_registry.py`, next to it.

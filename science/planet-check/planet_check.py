@@ -9,8 +9,8 @@ each validator picks between the other two, and validators must agree.
 
 A dip that no rule sorts gets two more looks before the AI is asked: the second brightness measurement of the same
 file (PSF flux) must show at least half of it, and when the star has a light curve in another sector the dip must
-come back there. A dip the PSF flux lacks still passes when another sector shows it in both fluxes; one that fails is
-"not enough data".
+come back there. A dip the PSF flux lacks, or one with no PSF depth at all, still passes when another sector shows it
+in both fluxes; one that fails is "not enough data".
 
 The verdict is written in a registry contract (planet_registry.py), which keeps the list and the points: this checker
 can be replaced without losing what was found. The points of a label are in POINTS. A signal the NEB miners already
@@ -438,7 +438,7 @@ def facts(w, tic, gaia, sector, cam, ccd, p):
         out["companion_rjup_x10"] = round(10 * math.sqrt(min(1.0, out["depth_ppm"] / 1e6)) * out["rstar_x100"] / 100 * 9.731)
     out["psf_depth_ppm"] = depth_at(*read_tglc(raw, "cal_psf_flux"), p, t0, dur)
     out["again"] = None
-    if by_rule(dict(out, psf_depth_ppm=None)) == ("", ""):  # only a dip no catalog sorts costs a second download
+    if by_rule(dict(out, psf_depth_ppm=out["depth_ppm"])) == ("", ""):  # only a dip no catalog sorts costs a second download
         out["again"] = second_sector(gaia, sector, ra, de, p)
     return out
 
@@ -478,10 +478,12 @@ def by_rule(x):
     # a PSF fit can fail in one sector: the dip still passes when another sector shows it in both fluxes. The aperture
     # flux alone is not enough there: it carries slow drops of its own (TIC 126746834, sector 27: 22%, PSF flat)
     both = back and again.get("psf_depth_ppm") is not None and 2 * again["psf_depth_ppm"] >= again["depth_ppm"]
-    if psf is not None and 2 * psf < x["depth_ppm"] and not both:
-        return "not enough data", "The dip is %.1f%% in the aperture flux and %.1f%% in the PSF flux of the same images." % (
-            x["depth_ppm"] / 1e4, psf / 1e4)
-    return "", ""
+    if both or (psf is not None and 2 * psf >= x["depth_ppm"]):
+        return "", ""
+    if psf is None:  # no PSF depth here and no other sector with the dip in both fluxes (TIC 147272316, sector 28)
+        return "not enough data", "The PSF flux of these images gives no depth, and no other sector shows the dip in both fluxes."
+    return "not enough data", "The dip is %.1f%% in the aperture flux and %.1f%% in the PSF flux of the same images." % (
+        x["depth_ppm"] / 1e4, psf / 1e4)
 
 
 PROMPT = """You sort a repeating dip in the light of a star, measured from a NASA TESS light curve. The JSON below holds

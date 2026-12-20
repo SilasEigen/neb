@@ -9,20 +9,37 @@
     python hunt.py appeal TX                               ask a larger jury to vote again on a decided transaction
 
 Needs genlayer-py. The key file is HUNT_KEY (default ~/.planet-hunt.key): Studionet test GEN only, keep it out of
-any repository. PLANET_CHECK overrides the address of the checker (stars are sent to it), PLANET_REGISTRY the address
-of the registry (verdicts and points are read from it).
+any repository. Stars go to the checker the NEB hunt feed names, once the registry confirms it may write there;
+PLANET_CHECK forces an address. PLANET_REGISTRY overrides the address of the registry (verdicts and points are read
+from it).
 """
 import json
 import os
 import sys
 import time
+import urllib.request
 
 from genlayer_py import create_account, create_client
 from genlayer_py.chains import studionet
 
-CONTRACT = os.environ.get("PLANET_CHECK", "0x009981A96a0bC492586E3Ea012Ac121B08845466")  # the checker
+CONTRACT = "0x6Ce493f4240FbFBE071367ef795AE3d5A24dc497"  # the checker this script knows; see checker()
 REGISTRY = os.environ.get("PLANET_REGISTRY", "0x8f76860dab154d7049c5047a8109425c3BeDeE6B")  # the registry
+FEED = "https://neuralenginebyte.org/science/hunt.json"  # names the checker in service
 KEY = os.environ.get("HUNT_KEY", os.path.join(os.path.expanduser("~"), ".planet-hunt.key"))
+
+
+def checker(c):
+    """PLANET_CHECK if set, else the checker the feed names, if the registry lets it write; else CONTRACT"""
+    if os.environ.get("PLANET_CHECK"):
+        return os.environ["PLANET_CHECK"]
+    try:
+        req = urllib.request.Request(FEED, headers={"User-Agent": "planet-hunt"})
+        named = json.loads(urllib.request.urlopen(req, timeout=30).read())["contract"]
+        if read(c, "checker_name", named):  # only the registry owner can allow a checker
+            return named
+    except Exception:
+        pass
+    return CONTRACT
 
 
 def client():
@@ -54,7 +71,7 @@ def main(argv):
         # the validators download the curve and read the catalogs at four archives: give them time
         start = read(c, "count")  # the verdict of this send will be at this place or after it
         e = c.estimate_transaction_fees({"leaderTimeunitsAllocation": 600, "validatorTimeunitsAllocation": 600})
-        tx = c.write_contract(address=CONTRACT, function_name="submit", args=[tic, gaia, sector, cam, ccd, period],
+        tx = c.write_contract(address=checker(c), function_name="submit", args=[tic, gaia, sector, cam, ccd, period],
                               fees={"distribution": e["distribution"], "feeValue": e["feeValue"]})
         print("tx", tx.hex() if hasattr(tx, "hex") else tx, flush=True)
         r = c.wait_for_transaction_receipt(tx, wait_until="decided", interval=5000, retries=120)

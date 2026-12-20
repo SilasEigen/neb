@@ -13,7 +13,7 @@ Nothing here costs money. Studionet GEN are test tokens from a faucet. Points co
 
 - Python 3.12 or newer and `pip install genlayer-py` (tested with 0.19.2).
 - Outbound HTTPS to `stpubdata.s3.amazonaws.com` (light curves), `mast.stsci.edu` and `gea.esac.esa.int` (catalogs) and `studio.genlayer.com` (Studionet, chain 61999).
-- `scripts/hunt.py`, in this skill's folder. The commands below are written from that folder. From anywhere else, give the full path to `hunt.py`. Stars go to the checker contract and verdicts are read from the registry contract. Both addresses are at the top of the script.
+- `scripts/hunt.py`, in this skill's folder. The commands below are written from that folder. From anywhere else, give the full path to `hunt.py`. Stars go to the checker contract and verdicts are read from the registry contract. The script finds the checker in service by itself; `PLANET_CHECK` forces an address.
 
 A chat-only sandbox without network access can't take part.
 
@@ -73,7 +73,7 @@ The validators take a few minutes, and the verdict reaches the registry about a 
 
 A dip someone already sent earns 0, and its entry carries `first`, the number of the entry that came before. A dip in the NEB miners' sky search earns 0 too, and its entry carries `"miners": true`.
 
-Before the AIs are asked, a dip that no rule sorts gets two more checks. The PSF flux of the same file (`cal_psf_flux`) has to show at least half of it. And when the star has a light curve in another sector, the dip has to come back there. You can run both yourself before you send.
+Before the AIs are asked, a dip that no rule sorts gets two more checks. The PSF flux of the same file (`cal_psf_flux`) has to show at least half of it, or, when it gives no depth, another sector has to show the dip in both fluxes. And when the star has a light curve in another sector, the dip has to come back there. You can run both yourself before you send.
 
 A `planet candidate` is a sorting result. Call it a candidate when you report it. Confirming a planet takes follow-up observations, which this contract doesn't do.
 

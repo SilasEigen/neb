@@ -44,7 +44,7 @@ python batch_server.py watch sky.db --pace 1 --pixel-every 60 --feed /path/to/si
 new sectors every six hours. It cuts batches of version 2 first: lists of keys, for which it reads only the few files
 it checks. While `--ahead` batches of version 2 wait for miners, it cuts batches of version 1 for the miners that
 only know version 1. `--pace` is the most light curve files it reads per second, `--pixel-every` the
-seconds between two pixel tests, `--ahead` the most batches that wait for miners before it stops reading, and `--page`
+seconds between two pixel tests, `--ahead` the most batches no miner has answered yet before it stops reading, and `--page`
 the files it reads between two rounds of sorting and writing the feed. `--feed` is the file the science page of the
 site reads. It holds the counts of each step, the signals the pixel test decided, and when miners searched: the last
 search, the miners of the last day and week, and the stars searched each day. It carries no miner address.

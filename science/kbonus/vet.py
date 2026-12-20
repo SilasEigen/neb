@@ -192,18 +192,25 @@ def shape_dchi2(t, f, period, t0, dur, noise, rho_min=RHO_MIN):
     ok = n_all > 0
     xc, n, fb = (0.5 * (edges[1:] + edges[:-1]))[ok], n_all[ok], mean_all[ok]
 
+    offsets = np.linspace(-CADENCE / 2, CADENCE / 2, 9)
+
     def best(models):
         """lowest chi2 over (t14, tau, centre, lowest depth, highest depth); the depth comes from weighted linear
         least squares, clipped to its allowed range (the chi2 is quadratic in the depth, so the clip is the
-        constrained optimum)"""
+        constrained optimum). The models are fitted a few hundred at a time, each one as unit_trapezoid would."""
         lo = np.inf
-        for t14, tau, c, dlo, dhi in models:
-            u = unit_trapezoid(xc - c, t14, tau)
-            den = (n * u * u).sum()
-            if den <= 0:
+        for i in range(0, len(models), 256):
+            t14, tau, c, dlo, dhi = (np.array(v) for v in zip(*models[i:i + 256]))
+            a = np.abs((xc[None, :] - c[:, None])[:, :, None] + offsets)
+            half = (t14 / 2)[:, None, None]
+            ramp = -(half - a) / np.maximum(tau, 1e-9)[:, None, None]
+            u = np.where(a <= half - tau[:, None, None], -1.0, np.where(a < half, ramp, 0.0)).mean(axis=2)
+            den = (n * u * u).sum(axis=1)
+            good = den > 0
+            if not good.any():
                 continue
-            d = min(max((n * u * fb).sum() / den, dlo), dhi)
-            lo = min(lo, (n * (fb - d * u) ** 2).sum())
+            d = np.clip((n * u * fb).sum(axis=1)[good] / den[good], dlo[good], dhi[good])
+            lo = min(lo, float((n * (fb - d[:, None] * u[good]) ** 2).sum(axis=1).min()))
         return lo
 
     centres = np.arange(-0.3, 0.31, 0.05) * dur

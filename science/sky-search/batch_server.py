@@ -348,13 +348,17 @@ def watch(a):
     while True:
         write_feed()
         settle(a, con)
-        open1, open2 = (con.execute("select count(*) from batch where state = 'open' and coalesce(version, 1) = ?", (v,)).fetchone()[0] for v in (1, 2))
+        # the batches ahead are the open ones no miner has answered: a batch that waits for its second miner is no work
+        # for the miner that sent the first result, and a miner alone would run out of batches
+        open1, open2 = (con.execute("""select count(*) from batch b where b.state = 'open' and coalesce(b.version, 1) = ?
+                                       and not exists (select 1 from result r where r.batch = b.hash)""", (v,)).fetchone()[0] for v in (1, 2))
         # sorting a batch and preparing a strip take minutes: miners get their batches of stars first. The slow work
         # runs when they have a line of batches ahead or when there was nothing to cut, and a batch is sorted anyway
         # when none was for 15 minutes
         quiet, idle = idle or open2 >= a.ahead, True
+        sifted = 0
         if quiet or time.time() - last_sift >= 900:
-            sift.detect_new(con, write_feed, 1)
+            sifted = sift.detect_new(con, write_feed, 1)
             last_sift = time.time()
         if time.time() - last_pixel >= a.pixel_every and sift.pixels(con, a.pixel_every, 1):
             last_pixel = time.time()
@@ -379,13 +383,13 @@ def watch(a):
                 print("audit skipped: %s" % str(e)[:80], flush=True)
             last_audit = time.time()
         if open1 >= a.ahead and open2 >= a.ahead:
-            time.sleep(30)
+            time.sleep(0 if sifted else 30)  # no rest while agreed batches wait to be sorted
             continue
         if time.time() >= next_look:  # the newest sector first
             sectors = sorted((d for d in H.listing(ARCHIVE, dirs=True) if re.search(r"/s\d{4}/$", d)), reverse=True)
             todo, next_look = [s for s in sectors if not state("done:" + s)], time.time() + a.every * 3600
         if not todo:
-            time.sleep(30)
+            time.sleep(0 if sifted else 30)
             continue
         sector = todo[0]
         position.setdefault(sector, state("cursor:" + sector))
@@ -676,10 +680,11 @@ class Handler(BaseHTTPRequestHandler):
             if version == 4 and not Handler.stack.acquire(blocking=False):
                 return self.reply(204)
             try:
-                # a batch this miner has not answered, the one with the fewest results first
+                # a batch this miner has not answered: one that waits for its second miner first, so two miners
+                # agree on a batch before they start others
                 row = con.execute("""select b.raw from batch b where b.state = 'open' and coalesce(b.version, 1) = ?
                                      and not exists (select 1 from result r where r.batch = b.hash and r.miner = ?)
-                                     order by (select count(*) from result r where r.batch = b.hash), random() limit 1""", (version, miner)).fetchone()
+                                     order by (select count(*) from result r where r.batch = b.hash) desc, random() limit 1""", (version, miner)).fetchone()
                 return self.reply(200, row[0]) if row else self.reply(204)
             finally:
                 if version == 4:

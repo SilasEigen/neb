@@ -74,6 +74,13 @@ create index if not exists result_at on result (at);
 # agreed batch of version 2 written as version 1 (what sift.py reads), and for each light curve its key and status
 COLUMNS = (("batch", "version", "integer default 1"), ("batch", "flat", "blob"), ("batch", "flat_result", "blob"), ("batch", "audited", "integer default 0"),
            ("curve", "key", "text"), ("curve", "status", "integer"))
+# the columns the busy queries read, so they skip the rows and their blobs; made after COLUMNS, which they use. On a large
+# database they take minutes to build: build them with the services stopped
+INDEXES = """
+create index if not exists batch_state on batch (state, sifted, version);
+create index if not exists batch_seen on batch (hash, state);
+create index if not exists result_seen on result (at, miner, batch);
+"""
 SEARCHED = "coalesce(c.status, 0) = 0"  # a light curve that was read and searched (status of version 2, null in version 1)
 ARCHIVE = "mast/hlsp/tglc/"
 KNOWN = 3  # light curves of a batch whose entries the server computes before the batch leaves
@@ -93,6 +100,7 @@ def db(path, create=False):
         for table, column, kind in COLUMNS:
             if column not in [r[1] for r in con.execute("pragma table_info(%s)" % table)]:
                 con.execute("alter table %s add column %s %s" % (table, column, kind))
+        con.executescript(INDEXES)
     return con
 
 

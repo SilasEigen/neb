@@ -80,6 +80,7 @@ INDEXES = """
 create index if not exists batch_state on batch (state, sifted, version);
 create index if not exists batch_seen on batch (hash, state);
 create index if not exists result_seen on result (at, miner, batch);
+create index if not exists curve_searched on curve (batch, flipped, status) where flipped = 0 and coalesce(status, 0) = 0;
 """
 SEARCHED = "coalesce(c.status, 0) = 0"  # a light curve that was read and searched (status of version 2, null in version 1)
 ARCHIVE = "mast/hlsp/tglc/"

@@ -625,7 +625,7 @@ class Handler(BaseHTTPRequestHandler):
     path_db, behind_proxy = "", False
     server_version, timeout = "neb-sky/1", 20
     seen, lock = {}, threading.Lock()
-    feed = (0.0, b"")
+    feed, feeding = (0.0, b""), threading.Lock()
     stack = threading.Semaphore(1)
 
     def reply(self, code, body=b"", kind="application/octet-stream"):
@@ -668,8 +668,13 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/sky/v1/status":
                 return self.reply(200, json.dumps(counts(con)).encode(), "application/json")
             if route == "/sky/v1/signals":
-                if time.time() - Handler.feed[0] > 30:
-                    Handler.feed = (time.time(), json.dumps(feed(con), separators=(",", ":")).encode())
+                # one request rebuilds the feed; the others get the last copy, or wait if there is none yet
+                if time.time() - Handler.feed[0] > 30 and Handler.feeding.acquire(blocking=not Handler.feed[1]):
+                    try:
+                        if time.time() - Handler.feed[0] > 30:
+                            Handler.feed = (time.time(), json.dumps(feed(con), separators=(",", ":")).encode())
+                    finally:
+                        Handler.feeding.release()
                 return self.reply(200, Handler.feed[1], "application/json")
             if route not in ("/sky/v1/batch", "/sky/v2/batch", "/sky/v3/batch", "/sky/v4/batch"):
                 return self.reply(404)

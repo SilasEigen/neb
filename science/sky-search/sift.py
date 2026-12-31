@@ -122,6 +122,7 @@ def recheck(con, limit=1):
         d = json.loads(detail)
         if "source" not in d:  # decided before the Gaia archive of ESA stood in for VizieR
             con.execute("update signal set verdict = '', detail = '{}' where batch = ? and idx = ?", (batch, idx))
+            con.commit()
         elif ("checked" not in d or not d.get("dr4")) and asked < limit and not away:  # checked before Gaia DR4: asked again
             asked += 1
             tic, ra, dec = con.execute("select tic, ra, dec from curve where batch = ? and idx = ?", (batch, idx)).fetchone()
@@ -132,7 +133,7 @@ def recheck(con, limit=1):
                 continue
             con.execute("update signal set detail = ? where batch = ? and idx = ?",
                         (json.dumps(d | {"catalogs": names, "checked": time.time(), "dr4": 1}, separators=(",", ":")), batch, idx))
-    con.commit()
+            con.commit()  # before the next question to a catalog: the database stays free while a service answers
     return asked
 
 
@@ -356,6 +357,25 @@ def compare(hunt, count, engine=""):
         here = {r["gaia"] for r, new, _ in out if to_pixels(new, cut)}
         print("  MES >= %2d                                  %4d  %5d  %4d   %12d  %13d" % (
             cut, len(full), len(here), len(full & here), sum(to_pixels(as_dict(r, "inv"), cut) for r, _, _ in out), sum(to_pixels(inv, cut) for _, _, inv in out)))
+
+
+def watch(con, every=60.0):
+    """sorts the agreed batches for ever, one after the other, with a pixel test every `every` seconds and, every 15
+    minutes, 20 of the signals a catalog service left undecided"""
+    from keep_on import keep_on
+    last_pixel, last_recheck = 0.0, 0.0
+
+    def step():
+        nonlocal last_pixel, last_recheck
+        sifted = detect_new(con, None, 1)
+        if time.time() - last_pixel >= every and pixels(con, every, 1):
+            last_pixel = time.time()
+        if time.time() - last_recheck >= 900:
+            last_recheck = time.time()
+            recheck(con, 20)
+        return 0 if sifted else 30  # no rest while agreed batches wait
+
+    keep_on(con, step)
 
 
 def check():

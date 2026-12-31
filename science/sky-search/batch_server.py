@@ -2,21 +2,25 @@
 
     python batch_server.py serve DB [--port 8787] [--host 127.0.0.1] [--cert PEM --key PEM] [--behind-proxy]
     python batch_server.py watch DB [--pace 2] [--pixel-every 60] [--page 25] [--ahead 50] [--size 64] [--every 6] [--feed FILE]
+    python batch_server.py sort DB [--pixel-every 60]
     python batch_server.py ingest DB --fields 4 [--per 50] [--size 64] [--pace 2] [--list]
     python batch_server.py ingest DB --strip SECTOR CAMERA CCD FIRST_ROW [--limit N]
     python batch_server.py settle DB
     python batch_server.py sift DB
     python batch_server.py status DB
 
-DB is one SQLite file. Two processes share it: `serve` talks to the miners, `watch` does the rest.
+DB is one SQLite file. Three processes share it: `serve` talks to the miners, `watch` reads the archive and cuts
+batches, `sort` runs the tests on the agreed ones.
 
 `watch` lists the sectors of the TESS-Gaia light curves in the public MAST bucket, the newest first, and walks each
 one file by file, at most `pace` files per second (153 KB each). It turns each light curve of a faint star into
 hourly integers (prepare.py) and cuts batches. It stops reading while `ahead` batches wait for miners, and looks for
-new sectors every `every` hours. After each `page` files it settles the disputed batches and runs the detection tests on
-the agreed ones (sift.py). It rewrites `feed`, the file the page of the site reads, at most once a minute, also between
-two batches it sorts: a line of batches to sort does not keep the page waiting. The pixel test downloads about
+new sectors every `every` hours. It also stops while `waiting` batches wait for their second miner: a miner alone would
+fill the disk with answers nobody confirms. After each `page` files it settles the disputed batches. It rewrites `feed`,
+the file the page of the site reads, at most once a minute.
+`sort` runs the detection tests on the agreed batches, one after the other (sift.py). The pixel test downloads about
 10 MB of images per signal, so it runs from a queue, the strongest signal first, one every `pixel-every` seconds.
+`watch` and `sort` run for weeks: when the archive is away or the database is busy they wait a minute and go on.
 `ingest` reads a few random places of one sector instead: for tests.
 
 A tenth of the light curves go in a second time with the flux flipped: what noise alone gives. For a few light
@@ -41,6 +45,7 @@ import threading
 import time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
@@ -51,6 +56,7 @@ import archive as A  # noqa: E402
 import images as I  # noqa: E402
 import moving_ref as M  # noqa: E402
 import sky_ref as S  # noqa: E402
+from keep_on import keep_on  # noqa: E402
 
 SCHEMA = """
 create table if not exists batch (hash text primary key, raw blob, made real, state text default 'open', answer text,
@@ -293,6 +299,8 @@ def take(con, keys, rows, a, rng, progress=None):
                 if rng.random() < 0.1:
                     rows.append((r, flip(x), start, 1, sector, scale))
         except Exception as e:  # one unreadable file must not stop a run of weeks
+            if isinstance(e, (URLError, ConnectionError, TimeoutError)) and not isinstance(e, HTTPError):
+                raise  # the archive is away: the file is read later, not left out
             print("skipped %s: %s" % (k.rsplit("/", 1)[-1], str(e)[:60]), flush=True)
         if len(rows) >= a.size:
             cut(con, rows, rng)
@@ -326,7 +334,6 @@ def ingest(a):
 
 def watch(a):
     import hunt_faint as H
-    import sift
     con, rng, rows = db(a.db, True), np.random.default_rng(), []
     state = lambda k: (con.execute("select value from state where key = ?", (k,)).fetchone() or [""])[0]  # noqa: E731
 
@@ -336,7 +343,7 @@ def watch(a):
 
     # `position` is where the reading has got to, `cursor:` in the database where it can start again: the light
     # curves read since the last batch are in memory only, so the cursor moves when a batch is cut
-    todo, position, next_look, last_pixel, last_feed, last_audit, strips_left, last_stale, idle, last_sift, last_recheck = [], {}, 0.0, 0.0, 0.0, time.time(), True, 0.0, False, time.time(), 0.0
+    todo, position, next_look, last_feed, last_audit, strips_left, last_stale, idle = [], {}, 0.0, 0.0, time.time(), True, 0.0, False
 
     def write_feed():  # the file the page of the site reads, replaced in one step, at most once a minute
         nonlocal last_feed
@@ -346,26 +353,17 @@ def watch(a):
             os.replace(a.feed + ".part", a.feed)
             last_feed = time.time()
 
-    while True:
+    def step():
+        nonlocal todo, next_look, last_audit, strips_left, last_stale, idle
         write_feed()
         settle(a, con)
         # the batches ahead are the open ones no miner has answered: a batch that waits for its second miner is no work
         # for the miner that sent the first result, and a miner alone would run out of batches
         open1, open2 = (con.execute("""select count(*) from batch b where b.state = 'open' and coalesce(b.version, 1) = ?
                                        and not exists (select 1 from result r where r.batch = b.hash)""", (v,)).fetchone()[0] for v in (1, 2))
-        # sorting a batch and preparing a strip take minutes: miners get their batches of stars first. The slow work
-        # runs when they have a line of batches ahead or when there was nothing to cut, and a batch is sorted anyway
-        # when none was for 15 minutes
+        # preparing a strip takes minutes: miners get their batches of stars first, and a strip is prepared when they
+        # have a line of batches ahead or when there was nothing to cut
         quiet, idle = idle or open2 >= a.ahead, True
-        sifted = 0
-        if quiet or time.time() - last_sift >= 900:
-            sifted = sift.detect_new(con, write_feed, 1)
-            last_sift = time.time()
-        if time.time() - last_pixel >= a.pixel_every and sift.pixels(con, a.pixel_every, 1):
-            last_pixel = time.time()
-        if time.time() - last_recheck >= 900:  # what a catalog service that did not answer left undecided, 20 signals at a time
-            last_recheck = time.time()
-            sift.recheck(con, 20)
         if time.time() - last_stale >= 3600:  # the archive can change under a strip that waits
             last_stale = time.time()
             try:
@@ -384,14 +382,14 @@ def watch(a):
                 print("audit skipped: %s" % str(e)[:80], flush=True)
             last_audit = time.time()
         if open1 >= a.ahead and open2 >= a.ahead:
-            time.sleep(0 if sifted else 30)  # no rest while agreed batches wait to be sorted
-            continue
+            return 30
+        if con.execute("select count(*) from batch where state = 'open' and coalesce(version, 1) < 3").fetchone()[0] - open1 - open2 >= a.waiting:
+            return 30  # a miner alone: its answers wait for a second miner, and there are enough of them
         if time.time() >= next_look:  # the newest sector first
             sectors = sorted((d for d in H.listing(ARCHIVE, dirs=True) if re.search(r"/s\d{4}/$", d)), reverse=True)
             todo, next_look = [s for s in sectors if not state("done:" + s)], time.time() + a.every * 3600
         if not todo:
-            time.sleep(0 if sifted else 30)
-            continue
+            return 30
         sector = todo[0]
         position.setdefault(sector, state("cursor:" + sector))
         keys = H.listing(sector, after=position[sector], n=a.size if open2 < a.ahead else a.page)
@@ -401,7 +399,7 @@ def watch(a):
             remember("done:" + sector, "1")
             todo.pop(0)
             print("sector %s read to the end" % sector[-6:-1], flush=True)
-            continue
+            return 0
         idle = False
         if open2 < a.ahead:  # a batch of keys: the server reads no file here but the few it checks
             new = fresh(con, keys)
@@ -411,6 +409,13 @@ def watch(a):
         else:
             take(con, keys, rows, a, rng, lambda k, sector=sector: remember("cursor:" + sector, k))
         position[sector] = keys[-1]
+        return 0
+
+    def forget():  # the light curves in memory are read again, from the cursor in the database
+        rows.clear()
+        position.clear()
+
+    keep_on(con, step, forget)
 
 
 def check_list(con, batch, raw, body):
@@ -588,6 +593,7 @@ def counts(con):
     one = lambda q: con.execute(q).fetchone()[0]  # noqa: E731
     return {"batches": one("select count(*) from batch"), "agreed": one("select count(*) from batch where state = 'agreed'"),
             "disputed": one("select count(*) from batch where state = 'disputed'"),
+            "to_sort": one("select count(*) from batch where state = 'agreed' and sifted = 0"),
             "light_curves": one("select count(*) from curve c where c.flipped = 0 and " + SEARCHED),
             "searched": one("select count(*) from curve c join batch b on b.hash = c.batch where b.state = 'agreed' and c.flipped = 0 and " + SEARCHED),
             "open": {"v1": one("select count(*) from batch where state = 'open' and coalesce(version, 1) = 1"),
@@ -733,7 +739,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("command", choices=("serve", "watch", "ingest", "settle", "sift", "status"))
+    p.add_argument("command", choices=("serve", "watch", "sort", "ingest", "settle", "sift", "status"))
     p.add_argument("db")
     p.add_argument("--fields", type=int, default=4, help="ingest: random places of the sector")
     p.add_argument("--per", type=int, default=50, help="ingest: light curve files after each place")
@@ -743,8 +749,9 @@ def main():
     p.add_argument("--size", type=int, default=64, help="light curves in a batch")
     p.add_argument("--pace", type=float, default=2.0, help="most files read from the archive per second")
     p.add_argument("--pixel-every", type=float, default=60.0, help="seconds between two pixel tests (about 10 MB each)")
-    p.add_argument("--page", type=int, default=25, help="watch: light curve files read between two rounds of sorting and feed writing")
+    p.add_argument("--page", type=int, default=25, help="watch: light curve files read between two rounds of settling and feed writing")
     p.add_argument("--ahead", type=int, default=50, help="watch: batches that may wait for miners")
+    p.add_argument("--waiting", type=int, default=100000, help="watch: batches of stars that may wait for their second miner")
     p.add_argument("--every", type=float, default=6.0, help="watch: hours between two looks for new sectors")
     p.add_argument("--ahead-images", type=int, default=0, help="watch: strips of full-frame images (version 3) that may wait for miners; 0 cuts none")
     p.add_argument("--audit-every", type=float, default=24.0, help="watch: hours between two audits of a batch of version 3 (it reads the whole strip); 0 for none")
@@ -760,6 +767,9 @@ def main():
         ingest(a)
     elif a.command == "watch":
         watch(a)
+    elif a.command == "sort":
+        import sift
+        sift.watch(db(a.db, True), a.pixel_every)
     elif a.command == "settle":
         settle(a)
     elif a.command == "sift":

@@ -20,6 +20,8 @@ on the server's network. The server checks the results and runs the tests that s
 | `strips.py` | version 3, server side: the images of a CCD, the faint stars of each strip from the TESS Input Catalog |
 | `batch_server.py` | reads the archive, cuts batches, hands them to miners, checks and compares the results |
 | `sift.py` | detection tests on the slots of an agreed batch, then the pixel test on the strongest signals |
+| `keep_on.py` | the loop of the services: waits when the archive is away or the database is busy |
+| `check_services.py` | tests the services against an archive away, a busy database and a miner alone |
 | `sky_client.py` | a miner as small as it gets; `--engine COMMAND` tries any implementation against a server |
 | `make_vectors.py` | writes `vectors/sky-search.txt` |
 | `moving_ref.py` | version 4: the reference of the search for moving objects in a stack of images, integers only |
@@ -33,21 +35,26 @@ The Rust side is the crate `node/crates/neb-sky`: the same job, and the client t
 
 The scripts need Python 3 with the packages of `science/kbonus/requirements.txt`.
 
-A server is two processes on one SQLite file:
+A server is three processes on one SQLite file:
 
 ```
 python batch_server.py serve sky.db --host 0.0.0.0 --port 8787
-python batch_server.py watch sky.db --pace 1 --pixel-every 60 --feed /path/to/site/science/sky.json
+python batch_server.py watch sky.db --pace 1 --feed /path/to/site/science/sky.json
+python batch_server.py sort sky.db --pixel-every 60
 ```
 
 `watch` walks the sectors of the TESS-Gaia light curves in the public MAST bucket, the newest first, and looks for
 new sectors every six hours. It cuts batches of version 2 first: lists of keys, for which it reads only the few files
 it checks. While `--ahead` batches of version 2 wait for miners, it cuts batches of version 1 for the miners that
-only know version 1. `--pace` is the most light curve files it reads per second, `--pixel-every` the
-seconds between two pixel tests, `--ahead` the most batches no miner has answered yet before it stops reading, and `--page`
-the files it reads between two rounds of sorting and writing the feed. `--feed` is the file the science page of the
+only know version 1. `--pace` is the most light curve files it reads per second, `--ahead` the most batches no miner has answered yet before it stops reading, `--waiting` the
+most batches of stars that wait for their second miner, and `--page` the files it reads between two rounds of writing
+the feed. `--feed` is the file the science page of the
 site reads. It holds the counts of each step, the signals the pixel test decided, and when miners searched: the last
 search, the miners of the last day and week, and the stars searched each day. It carries no miner address.
+
+`sort` runs the detection tests on the agreed batches, then the pixel test on the strongest signals, one every
+`--pixel-every` seconds. When the archive is away or the database is busy, `watch` and `sort` wait a minute and go on.
+`python check_services.py` tests that without network.
 
 A miner can be any of these:
 

@@ -254,18 +254,22 @@ class Feed:
 
 def watch(a):
     import batch_server
+    from keep_on import keep_on
     os.makedirs(a.folder, exist_ok=True)
     feed = Feed(batch_server.db(a.db, True), a.folder, a)
-    while True:
+
+    def step():
         try:
             wait = feed.step()
-        except (OSError, ValueError) as e:  # the archive is away, or an image is not what it should be: try again later
+        except ValueError as e:  # an image is not what it should be: try again later
             print("skipped: %s" % str(e)[:100], flush=True)
-            wait = 600
+            return 600
         if wait is None:
             print("every field of the plan is read", flush=True)
-            wait = 3600
-        time.sleep(wait)
+            return 3600
+        return wait
+
+    keep_on(feed.con, step, pause=600)  # the archive is away, or the database is busy
 
 
 def check():

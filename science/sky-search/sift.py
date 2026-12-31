@@ -64,7 +64,8 @@ def detect(x, rows, sigma):
 
     def tested(choice):
         _, period, t0, dur = choice
-        v = vet.vet(t, f, period, t0, dur, rho_min=0.05)
+        # the shape test took 99% of the time and is not one of T.DETECTION: nothing kept here depends on it
+        v = vet.vet(t, f, period, t0, dur, rho_min=0.05, shape=False)
         return {"period": round(period, 5), "t0": round(t0, 4), "dur_h": round(dur * 24, 2), "n": v.get("n_transits", 0),
                 "depth_ppm": v.get("depth_ppm", 0), "mes": v.get("mes", 0.0), "fail": v["fail"], "detected": int(v["fail"] not in T.DETECTION)}
 

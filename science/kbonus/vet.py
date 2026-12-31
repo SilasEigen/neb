@@ -237,10 +237,10 @@ def shape_dchi2(t, f, period, t0, dur, noise, rho_min=RHO_MIN):
     return float((chi_phys - chi_free) / (sigma2 * beta))
 
 
-def vet(t, f, period, t0, dur, quarter=None, rho_min=RHO_MIN):
+def vet(t, f, period, t0, dur, quarter=None, rho_min=RHO_MIN, shape=True):
     """dict of measurements and the first failed test ('' when all pass). With the quarter of each point, the
     depth of each Kepler season is compared; rho_min is the lowest stellar density allowed for the host (solar
-    units) in the duration and shape tests."""
+    units) in the duration and shape tests. Without `shape` the shape test, by far the longest, is left out."""
     sig = duration_noise(t, f, dur)
     ev = events(t, f, period, t0, dur)
     r = {"n_transits": len(ev), "noise_dur_ppm": round(1e6 * sig) if np.isfinite(sig) else -1}
@@ -287,7 +287,7 @@ def vet(t, f, period, t0, dur, quarter=None, rho_min=RHO_MIN):
         r["season_ratio"] = round(ratio, 2) if np.isfinite(ratio) else ("inf" if ratio > 0 else "")
         if not fail and ss > SEASON_SIGMA_MAX and ratio > SEASON_RATIO_MAX:
             fail = "depth changes with the season"
-    if not fail:  # the costly shape fit only for signals that pass everything else
+    if shape and not fail:  # the costly shape fit only for signals that pass everything else
         dc = shape_dchi2(t, f, period, t0, dur, sig, rho_min)
         r["shape_dchi2"] = round(dc, 1) if np.isfinite(dc) else ""
         if np.isfinite(dc) and dc > SHAPE_DCHI2_MAX:

@@ -61,7 +61,7 @@ def gaia_stars(ra, dec):
     """the Gaia DR3 stars within 45 arcsec as (source, ra, dec, G): from VizieR, from the archive of ESA when VizieR does
     not answer, None when neither does. The star itself is always within 45 arcsec, so an empty list is a service
     that did not answer: VizieR sometimes sends one."""
-    q = ("https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=I/355/gaiadr3&-c=%s%%20%s%s&-c.rs=45&-out.max=400&-out=Source,RA_ICRS,DE_ICRS,Gmag"
+    q = ("-source=I/355/gaiadr3&-c=%s%%20%s%s&-c.rs=45&-out.max=400&-out=Source,RA_ICRS,DE_ICRS,Gmag"
          % (ra, "%2B" if float(dec) >= 0 else "", dec))
     try:
         lines = [l.split("\t") for l in T.vizier(q, 120)]

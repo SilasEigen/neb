@@ -3,9 +3,14 @@ detection tests of science/kbonus/vet.py set for one TESS sector, and the views 
 the views are those of tools/make_mainnet_datasets.py, so a signal found here becomes the same 784 values as the
 training samples of the slot.
 """
+import http.client
 import json
 import os
+import re
 import sys
+import time
+import urllib.error
+import urllib.request
 
 import numpy as np
 
@@ -38,21 +43,46 @@ def vizier_rows(text):
     return [l for l in lines if l and not l.startswith("#")][3:]
 
 
-def vizier(url, timeout=240, tries=3, pause=20.0):
-    """the data lines of a VizieR query; an error answer or a 5xx is asked again up to `tries` times, `pause` seconds
-    apart, since the mirror drops one query in a few when it is loaded. A timeout is not asked again: it already took
-    `timeout` seconds."""
-    import time
-    import urllib.error
-    import urllib.request
-    for left in range(tries - 1, -1, -1):
-        try:
-            return vizier_rows(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout).read().decode("utf-8", "replace"))
-        except (urllib.error.HTTPError, IOError) as e:
-            brief = getattr(e, "code", 500) >= 500 and not isinstance(e, TimeoutError) and "timed out" not in str(e)
-            if not left or not brief:
-                raise
-            time.sleep(pause)
+def vizier_tables(text, tables):
+    """{table: data lines} of a VizieR answer about several tables, each named as in the query. VizieR leaves a table it
+    does not know out of the answer without a word, so a table that the answer does not name raises."""
+    vizier_rows(text)  # raises on an error answer
+    found = {}
+    for part in re.split(r"^#Name: ", text, flags=re.M)[1:]:
+        name = part.split("\n", 1)[0].strip()
+        for table in tables:
+            if name == table or name.startswith(table + "/"):  # a catalog asked whole comes back table by table
+                found.setdefault(table, []).extend(vizier_rows(part.split("\n", 1)[1]))
+    missing = [table for table in tables if table not in found]
+    if missing:
+        raise IOError("VizieR: no answer for " + ", ".join(missing))
+    return found
+
+
+# the copies of VizieR, asked in this order; one that failed in the last 15 minutes is asked after the others
+MIRRORS = ("https://vizier.cfa.harvard.edu", "https://vizier.idia.ac.za")
+FAILED = {}  # mirror: time of its last failure
+
+
+def vizier(query, timeout=240, tries=3, pause=20.0, read=vizier_rows):
+    """what `read` makes of the answer to a VizieR query (the data lines), from the first mirror that gives one. When all
+    fail they are asked again up to `tries` times, `pause` seconds apart, since a loaded mirror drops one query in a
+    few; a mirror that timed out, redirected in a loop or does not have the table is not asked again. Raises when no
+    mirror answers."""
+    left = sorted(MIRRORS, key=lambda m: FAILED.get(m, 0) > time.time() - 900)
+    while True:
+        tries -= 1
+        for mirror in list(left):
+            request = urllib.request.Request(mirror + "/viz-bin/asu-tsv?" + query, headers=UA)
+            try:
+                return read(urllib.request.urlopen(request, timeout=timeout).read().decode("utf-8", "replace"))
+            except (IOError, http.client.HTTPException) as e:
+                FAILED[mirror], error = time.time(), e
+                if getattr(e, "code", 500) < 500 or isinstance(e, TimeoutError) or "timed out" in str(e):
+                    left.remove(mirror)
+        if not left or not tries:
+            raise error
+        time.sleep(pause)
 
 
 SECTOR = 40

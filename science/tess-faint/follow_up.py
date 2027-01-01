@@ -106,9 +106,10 @@ def catalogs(ra, dec, tic, period=None):
     """the rows of each catalog within 8 arcsec, the TESS objects of interest of this TIC, and with `period` the
     variables of VSX nearby at that period; raises when a service does not answer"""
     found = {"VSX, same period nearby": neighbours(ra, dec, period)} if period else {}
-    for name, tables in CATALOGS:
-        q = "https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=%s&-c=%s%%20%s%s&-c.rs=8&-out.max=5"
-        found[name] = [row for table in tables.split() for row in T.vizier(q % (table, ra, "%2B" if float(dec) >= 0 else "", dec))]
+    tables = [table for _, names in CATALOGS for table in names.split()]  # one question for all: a mirror takes up to 30 s
+    q = "-source=%s&-c=%s%%20%s%s&-c.rs=8&-out.max=5" % (",".join(tables), ra, "%2B" if float(dec) >= 0 else "", dec)
+    rows = T.vizier(q, read=lambda text: T.vizier_tables(text, tables))
+    found.update({name: [row for table in names.split() for row in rows[table]] for name, names in CATALOGS})
     import gaia_dr4
     found.update(gaia_dr4.listed(ra, dec))
     toi = get("https://exoplanetarchive.ipac.caltech.edu/TAP/sync?format=csv&query=" + urllib.parse.quote("select toi,tfopwg_disp,pl_orbper from toi where tid = %s" % tic))

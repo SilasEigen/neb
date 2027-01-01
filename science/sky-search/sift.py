@@ -398,26 +398,49 @@ def check():
         raise AssertionError("an error answer read as an empty catalog")
     except IOError:
         pass
-    # an error answer is asked again, a missing table is not
+    # an answer about several tables: a table without rows is empty, a table that is not named was not read
+    several = head + "#Name: I/1\n#Name: I/1/a\n#Name: J/2\n#Name: J/2/t1\nS\n\t\n-\n1\n\n#Name: J/2/t2\nS\n\t\n-\n2\n"
+    assert T.vizier_tables(several, ["I/1/a", "J/2"]) == {"I/1/a": [], "J/2": ["1", "2"]}
+    try:
+        T.vizier_tables(several, ["I/1/a", "I/1/b"])
+        raise AssertionError("a table that was not read said to be empty")
+    except IOError:
+        pass
+    # the mirrors of VizieR: the second stands in for the first, an error answer is asked again, a redirect loop, a missing
+    # table and a timeout are not, and when no mirror answers it raises
     import io
     import urllib.error
     import urllib.request
-    answers, real = [], urllib.request.urlopen
-    urllib.request.urlopen = lambda req, timeout: answers.pop(0)
+    first, second = T.MIRRORS
+    error, good = head + "#INFO\tError=The database is not currently reachable.\t\n", head + "S\n\t\n-\n1\n"
+    loop, late = urllib.error.HTTPError(first, 301, "redirect loop", None, None), TimeoutError("timed out")
+    answers, asked, real = {}, [], urllib.request.urlopen
+
+    def stand_in(req, timeout):
+        asked.append(next(m for m in T.MIRRORS if req.full_url.startswith(m + "/viz-bin/asu-tsv?q")))
+        answer = answers[asked[-1]].pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer.encode())
+
+    urllib.request.urlopen = stand_in
     try:
-        error, good = head + "#INFO\tError=The database is not currently reachable.\t\n", head + "S\n\t\n-\n1\n"
-        answers[:] = [io.BytesIO(error.encode()), io.BytesIO(error.encode()), io.BytesIO(good.encode())]
-        assert T.vizier("https://vizier.invalid/q", pause=0) == ["1"] and not answers
-        gone = urllib.error.HTTPError("https://vizier.invalid/q", 404, "Not Found", None, None)
-        answers[:] = [gone]
-        urllib.request.urlopen = lambda req, timeout: (_ for _ in ()).throw(answers.pop(0))
-        try:
-            T.vizier("https://vizier.invalid/q", pause=0)
-            raise AssertionError("a missing table asked again")
-        except urllib.error.HTTPError:
-            assert not answers
+        for down, up, order in (([], [good], [second]), ([loop], [good], [first, second]), ([late], [good], [first, second]),
+                                ([error, good], [error], [first, second, first]), ([loop], [error, good], [first, second, second]),
+                                ([loop], [late], [first, second]), ([error] * 3, [error] * 3, [first, second] * 3)):
+            asked.clear()
+            T.FAILED.clear()
+            if not down:  # the first failed a moment ago: the second is asked before it
+                T.FAILED[first] = time.time()
+            answers.update({first: list(down), second: list(up)})
+            try:
+                assert T.vizier("q", pause=0) == ["1"] and good in down + up
+            except IOError:
+                assert good not in down + up
+            assert asked == order and not any(answers.values()), (asked, order)
     finally:
         urllib.request.urlopen = real
+        T.FAILED.clear()
     # VSX answers an empty field with a list, not an object: that is no variable nearby, not an error
     import follow_up
     assert follow_up.vsx_rows('{"VSXObjects":[]}') == []

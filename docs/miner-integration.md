@@ -122,6 +122,12 @@ stack of images the server cleaned, and the miner adds them along straight paths
 path. `science/sky-search/moving_ref.py` and `vectors/sky-search-moving.txt` are its reference and vectors. A miner
 asks for these batches when its user turns them on.
 
+Version 5 (sections 29 to 31) runs the box search of version 1 for the other sign: short brightenings that repeat,
+what a compact companion does to its star once per orbit. The batch is the list of files of version 2. The miner
+reads each file into slots of ten minutes and searches them on a grid of its own, boxes of 20 to 60 minutes.
+`science/sky-search/pulse.py` and `vectors/sky-search-pulse.txt` are its reference and vectors. A miner that knows
+version 2 needs a second set of constants and the preparation of section 30, and asks for version 5 before version 2.
+
 ## Links
 
 - Code: https://github.com/SilasEigen/neb

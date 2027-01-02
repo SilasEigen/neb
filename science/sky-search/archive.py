@@ -9,6 +9,7 @@ Every step after the download is defined to the bit: the integers come from a fi
 operations that every language does the same way (sums, products, quotients and comparisons of 64-bit floats,
 medians picked by rank), so two miners return the same file.
 """
+import collections
 import os
 import re
 import struct
@@ -34,9 +35,15 @@ SEARCHED, NOT_FAINT, TOO_FEW, UNUSABLE, UNREADABLE, MISSING = range(6)
 HEAD = struct.Struct("<BBHQddddd")  # status, zero, slots, TIC, RA, Dec, TESS magnitude, time of slot 0, scale
 
 
-def write_list(items):
-    """a batch of version 2 from (key, flipped) pairs"""
-    out = [struct.pack("<4sHHI", S.BATCH_MAGIC, LIST_VERSION, 0, len(items))]
+# a job of this family: the version of its files, what turns a light curve into slots, and the grid of its search.
+# Version 2 looks for dips in hourly slots; version 5 (pulse.py) for short brightenings in slots of ten minutes
+Job = collections.namedtuple("Job", "version slots grid")
+DIPS = Job(LIST_VERSION, slots, S.DIP_GRID)
+
+
+def write_list(items, version=LIST_VERSION):
+    """a batch of version 2 (or 5, the same file) from (key, flipped) pairs"""
+    out = [struct.pack("<4sHHI", S.BATCH_MAGIC, version, 0, len(items))]
     for key, flipped in items:
         k = key.encode()
         assert KEY.fullmatch(key) and ".." not in key, key
@@ -44,14 +51,14 @@ def write_list(items):
     return b"".join(out)
 
 
-def read_list(raw):
+def read_list(raw, list_version=LIST_VERSION):
     """(key, flipped) of each item of a batch of version 2; ValueError when the file breaks a rule of section 15"""
     try:
         magic, version, _, count = struct.unpack_from("<4sHHI", raw)
     except struct.error:
         raise ValueError("too short") from None
-    if magic != S.BATCH_MAGIC or version != LIST_VERSION or count > MOST_ITEMS:
-        raise ValueError("not a sky search batch of version %d" % LIST_VERSION)
+    if magic != S.BATCH_MAGIC or version != list_version or count > MOST_ITEMS:
+        raise ValueError("not a sky search batch of version %d" % list_version)
     items, at = [], 12
     for _ in range(count):
         if at + 4 > len(raw):
@@ -144,7 +151,7 @@ def read_fits(raw):
     return primary, columns
 
 
-def star(raw):
+def star(raw, job=DIPS):
     """(status, (TIC, RA, Dec, TESS magnitude), slots, time of slot 0, scale) of one light curve file, section 16"""
     try:
         words, cols = read_fits(raw)
@@ -160,11 +167,11 @@ def star(raw):
         return NOT_FAINT, meta, np.zeros(0, np.int8), 0.0, 0.0
     t, f = t.astype(np.float64), f.astype(np.float64)
     keep = (a == 0) & (b == 0)
-    status, x, start, scale = curve(t[keep], f[keep])
+    status, x, start, scale = curve(t[keep], f[keep], job)
     return status, meta, x, start, scale
 
 
-def curve(t, f):
+def curve(t, f, job=DIPS):
     """(status, slots, time of slot 0, scale) of a light curve, from section 16 step 3 on: the rows with a finite time
     and a finite flux above 0, in their order"""
     empty = np.zeros(0, np.int8)
@@ -177,8 +184,8 @@ def curve(t, f):
     if (t < t[0]).any() or not np.isfinite(w) or w >= 9e15:  # hours count from the first time; a window must fit in memory
         return UNUSABLE, empty, 0.0, 0.0
     try:
-        x, start, scale = slots(t, f / np.median(f))
-    except (ValueError, OverflowError):  # no hour left after cleaning, or more than MAX_SLOTS hours
+        x, start, scale = job.slots(t, f / np.median(f))
+    except (ValueError, OverflowError):  # no slot left after cleaning, or more slots than the grid takes
         return UNUSABLE, empty, 0.0, 0.0
     return SEARCHED, x, start, scale
 
@@ -188,20 +195,20 @@ def flip(x):
     return np.where(x == S.NO_DATA, S.NO_DATA, -x.astype(np.int16)).astype(np.int8)
 
 
-def record(raw, flipped):
+def record(raw, flipped, job=DIPS):
     """the bytes of one light curve in a result of version 2; `raw` is the file, or None when the archive does not
     have it"""
     if raw is None:
         status, meta, x, start, scale = MISSING, (0, 0.0, 0.0, 0.0), None, 0.0, 0.0
     else:
-        status, meta, x, start, scale = star(raw)
-    return pack(status, meta, x, start, scale, flipped)
+        status, meta, x, start, scale = star(raw, job)
+    return pack(status, meta, x, start, scale, flipped, job.grid)
 
 
-def pack(status, meta, x, start, scale, flipped):
+def pack(status, meta, x, start, scale, flipped, grid=S.DIP_GRID):
     """the bytes of one record (section 18): the slots flipped when asked, and searched when the status is 0"""
     x = np.zeros(0, np.int8) if x is None else (flip(x) if flipped else x)
-    entries = S.search(x) if status == SEARCHED else np.zeros((S.KEEP, 4), np.int64)
+    entries = S.search(x, grid) if status == SEARCHED else np.zeros((S.KEEP, 4), np.int64)
     return (HEAD.pack(status, 0, len(x), *meta, start, scale) + x.tobytes()
             + b"".join(struct.pack("<QIHBB", int(s), int(p), int(a), int(q), 0) for s, p, a, q in entries))
 
@@ -217,23 +224,23 @@ def fetch(key):
         raise
 
 
-def run_list(raw, get=fetch):
+def run_list(raw, get=fetch, job=DIPS):
     """the result file of version 2 of a list batch"""
-    items = read_list(raw)
-    body = b"".join(record(get(key), flipped) for key, flipped in items)
-    return struct.pack("<4sHH32sI", S.RESULT_MAGIC, LIST_VERSION, 0, S.blake3(raw), len(items)) + body
+    items = read_list(raw, job.version)
+    body = b"".join(record(get(key), flipped, job) for key, flipped in items)
+    return struct.pack("<4sHH32sI", S.RESULT_MAGIC, job.version, 0, S.blake3(raw), len(items)) + body
 
 
-def read_result(raw, version=LIST_VERSION, most=MOST_ITEMS):
-    """(batch hash, records) of a result of version 2 (or 3, the same records); each record is a dict with the slots
-    and the entries"""
+def read_result(raw, version=LIST_VERSION, most=MOST_ITEMS, max_slots=S.MAX_SLOTS):
+    """(batch hash, records) of a result of version 2 (or 3 or 5, the same records); each record is a dict with the
+    slots and the entries"""
     magic, got, _, batch, count = struct.unpack_from("<4sHH32sI", raw)
     if magic != S.RESULT_MAGIC or got != version or count > most:
-        raise ValueError("not a sky search result of version %d" % LIST_VERSION)
+        raise ValueError("not a sky search result of version %d" % version)
     out, at = [], 44
     for _ in range(count):
         status, zero, n, tic, ra, dec, tmag, start, scale = HEAD.unpack_from(raw, at)
-        if status > MISSING or zero or n > S.MAX_SLOTS or (status != SEARCHED and n):
+        if status > MISSING or zero or n > max_slots or (status != SEARCHED and n):
             raise ValueError("bad record")
         x = np.frombuffer(raw, np.int8, n, at + HEAD.size)
         e = at + HEAD.size + n
@@ -268,16 +275,16 @@ def fits(t, f, tic=123, tmag=15.0, flags=None):
     return head + table + data + b"\0" * (-len(data) % 2880)
 
 
-def synthetic(seed, n, cadence, tmag, tic):
+def synthetic(seed, n, cadence, tmag, tic, points=14, factor=0.97):
     """a light curve file made from integers only, so the Rust tests make the same one: noise from a linear
-    congruential generator, a 3 % dip of 14 points every 389, a flag every 50 points, half a day of gap after
-    point 1,700"""
+    congruential generator, a 3% dip of 14 points every 389 (or `points` points times `factor`), a flag every 50
+    points, half a day of gap after point 1,700"""
     x, t, f, flags = seed, [], [], []
     for i in range(n):
         x = (x * 6364136223846793005 + 1442695040888963407) % 2 ** 64
         v = 1000.0 + ((x >> 33) % 2001 - 1000) * 0.002
         t.append(2400.0 + i * (cadence / 1440) + (0.5 if i >= 1700 else 0.0))
-        f.append(v * 0.97 if i % 389 < 14 else v)
+        f.append(v * factor if i % 389 < points else v)
         flags.append(1 if i % 50 == 7 else 0)
     return fits(np.array(t), np.array(f, np.float32), tic, tmag, np.array(flags))
 

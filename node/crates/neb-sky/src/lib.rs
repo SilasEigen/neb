@@ -26,6 +26,29 @@ pub const NO_DATA: i8 = -128;
 /// Bytes of one entry in a result file.
 pub const ENTRY_BYTES: usize = 16;
 
+/// What a search folds the slots with: the time units of a phase bin, the box widths in phase bins, the shortest and
+/// the longest trial period, and the longest light curve, which keeps every product below 2^63.
+#[derive(Debug)]
+pub struct Grid {
+    /// Time units in one phase bin.
+    pub bin: i64,
+    /// Box widths in phase bins.
+    pub widths: &'static [usize],
+    /// Shortest trial period, in time units.
+    pub p_min: i64,
+    /// Longest trial period, in time units.
+    pub p_max: i64,
+    /// Longest light curve, in slots.
+    pub max_slots: usize,
+}
+
+/// Hourly slots: versions 1 to 3.
+pub static DIP_GRID: Grid = Grid { bin: BIN, widths: &WIDTHS, p_min: P_MIN, p_max: P_MAX, max_slots: MAX_SLOTS };
+/// Slots of ten minutes (version 5, section 29): phase bins of five minutes, boxes of 20, 30, 45 and 60 minutes,
+/// periods of half a day to eight and a half days, 30 days of slots.
+pub static PULSE_GRID: Grid =
+    Grid { bin: UNIT / 2, widths: &[4, 6, 9, 12], p_min: 72 * UNIT, p_max: 1224 * UNIT, max_slots: 4320 };
+
 pub mod archive;
 pub mod client;
 pub mod fits;
@@ -68,34 +91,29 @@ impl std::fmt::Display for BatchError {
 
 impl std::error::Error for BatchError {}
 
-/// The trial periods in time units: each is the one before plus its 8192nd part, rounded down.
+/// The trial periods of version 1 in time units: each is the one before plus its 8192nd part, rounded down.
 #[must_use]
 pub fn periods() -> Vec<i64> {
-    let mut out = Vec::with_capacity(24_400);
-    let mut p = P_MIN;
-    while p <= P_MAX {
-        out.push(p);
-        p += p >> 13;
-    }
-    out
+    DIP_GRID.periods()
 }
 
 /// The best box of one period: ties go to the lower width, then to the lower start.
 ///
-/// The casts cannot truncate: a period is at most `P_MAX`, a start is below 865 phase bins, a width index below 6,
-/// and with at most `MAX_SLOTS` slots `num * num` stays below 2^63.
-fn best_box(slots: &[(i64, i64)], total: i64, period: i64, sums: &mut [i64], counts: &mut [i64]) -> Entry {
-    let m = ((period + BIN - 1) / BIN) as usize;
+/// The casts cannot truncate: on both grids a period is below 2^23 time units, a start below 2,449 phase bins and a
+/// width index below 6. `num` is at most `254 * r * (n - r)`, so with at most `max_slots` slots `num * num` stays
+/// below 2^63.
+fn best_box(g: &Grid, slots: &[(i64, i64)], total: i64, period: i64, sums: &mut [i64], counts: &mut [i64]) -> Entry {
+    let m = ((period + g.bin - 1) / g.bin) as usize;
     let n = slots.len() as i64;
     sums[..m].fill(0);
     counts[..m].fill(0);
     for &(at, value) in slots {
-        let b = (at % period / BIN) as usize;
+        let b = (at % period / g.bin) as usize;
         sums[b] += value;
         counts[b] += 1;
     }
     let mut best = Entry { period: period as u32, ..Entry::default() };
-    for (qi, &q) in WIDTHS.iter().enumerate() {
+    for (qi, &q) in g.widths.iter().enumerate() {
         let (mut s, mut r) = (0i64, 0i64);
         for j in 0..q {
             s += sums[j];
@@ -117,46 +135,70 @@ fn best_box(slots: &[(i64, i64)], total: i64, period: i64, sums: &mut [i64], cou
     best
 }
 
-/// The `KEEP` entries of one light curve, best first; entries without a box are zero.
+/// The `KEEP` entries of one light curve of hourly slots, best first; entries without a box are zero.
 ///
 /// # Panics
 /// When the light curve is longer than `MAX_SLOTS`.
 #[must_use]
 pub fn search(x: &[i8]) -> [Entry; KEEP] {
-    assert!(x.len() <= MAX_SLOTS, "light curve longer than MAX_SLOTS");
-    let slots: Vec<(i64, i64)> = x
-        .iter()
-        .enumerate()
-        .filter(|&(_, &v)| v != NO_DATA)
-        .map(|(i, &v)| (i as i64 * UNIT + UNIT / 2, i64::from(v)))
-        .collect();
-    let total: i64 = slots.iter().map(|s| s.1).sum();
-    let mut out = [Entry::default(); KEEP];
-    if (slots.len() as i64) < 2 * MIN_IN {
-        return out;
-    }
-    let bins = ((P_MAX + BIN - 1) / BIN) as usize;
-    let (mut sums, mut counts) = (vec![0i64; bins], vec![0i64; bins]);
-    let mut winners: Vec<Entry> = periods()
-        .chunks(GROUP)
-        .map(|group| {
-            let mut top = Entry::default();
-            for &p in group {
-                let e = best_box(&slots, total, p, &mut sums, &mut counts);
-                if e.score > top.score {
-                    top = e; // ties go to the shorter period
-                }
-            }
-            top
-        })
-        .collect();
-    winners.sort_by_key(|w| std::cmp::Reverse(w.score)); // stable: ties go to the group of shorter periods
-    for (o, w) in out.iter_mut().zip(winners) {
-        if w.score > 0 {
-            *o = w;
+    DIP_GRID.search(x)
+}
+
+impl Grid {
+    /// The trial periods in time units: each is the one before plus its 8192nd part, rounded down.
+    #[must_use]
+    pub fn periods(&self) -> Vec<i64> {
+        let mut out = Vec::with_capacity(24_400);
+        let mut p = self.p_min;
+        while p <= self.p_max {
+            out.push(p);
+            p += p >> 13;
         }
+        out
     }
-    out
+
+    /// The `KEEP` entries of one light curve, best first; entries without a box are zero.
+    ///
+    /// # Panics
+    /// When the light curve is longer than `max_slots`.
+    #[must_use]
+    pub fn search(&self, x: &[i8]) -> [Entry; KEEP] {
+        assert!(x.len() <= self.max_slots, "light curve longer than the grid takes");
+        let slots: Vec<(i64, i64)> = x
+            .iter()
+            .enumerate()
+            .filter(|&(_, &v)| v != NO_DATA)
+            .map(|(i, &v)| (i as i64 * UNIT + UNIT / 2, i64::from(v)))
+            .collect();
+        let total: i64 = slots.iter().map(|s| s.1).sum();
+        let mut out = [Entry::default(); KEEP];
+        if (slots.len() as i64) < 2 * MIN_IN {
+            return out;
+        }
+        let bins = ((self.p_max + self.bin - 1) / self.bin) as usize;
+        let (mut sums, mut counts) = (vec![0i64; bins], vec![0i64; bins]);
+        let mut winners: Vec<Entry> = self
+            .periods()
+            .chunks(GROUP)
+            .map(|group| {
+                let mut top = Entry::default();
+                for &p in group {
+                    let e = best_box(self, &slots, total, p, &mut sums, &mut counts);
+                    if e.score > top.score {
+                        top = e; // ties go to the shorter period
+                    }
+                }
+                top
+            })
+            .collect();
+        winners.sort_by_key(|w| std::cmp::Reverse(w.score)); // stable: ties go to the group of shorter periods
+        for (o, w) in out.iter_mut().zip(winners) {
+            if w.score > 0 {
+                *o = w;
+            }
+        }
+        out
+    }
 }
 
 /// The light curves of a batch file.

@@ -205,7 +205,7 @@ a pool.
   `neb-sky --sky http://HOST:PORT` takes batches until it is stopped. `--sky-threads N` sets the search threads,
   `--sky-address ADDRESS` gives the server a NEB address, `--sky-device TEXT` names the cards or the processor, and
   `--once` stops when the server has no batch left. `--sky-light` leaves out the batches made from full-frame images,
-  and `--sky-moving` takes the batches of version 4 (section 25).
+  and `--sky-moving` takes the batches of version 4 (section 25). The batches of version 5 (section 29) need no option.
 - `neb-miner-cpu` and `neb-miner-gpu` take the same `--sky` options and run the search inside the miner. The search
   stays off until you pass `--sky`. In both miners it runs on processor threads in this version.
 - `science/sky-search/batch_server.py`, `sift.py` and `sky_client.py`: the server, what it does with the entries,
@@ -428,7 +428,7 @@ finite flux above 0. The status is 0, 2 or 3.
 The result file is that of section 18 with the version 3, one record per star in the order of the batch. TIC, RA,
 Dec and magnitude are zero: the server knows the stars. `GET /sky/v3/batch` answers 200 and a batch of version 3,
 or 204, and `POST /sky/v3/result` takes the result. A miner asks for version 3 first, unless it leaves these batches
-out, then for version 2, then for version 1.
+out, then for version 5 (section 29), then for version 2, then for version 1.
 
 The server cuts a batch without reading a pixel. It lists the images of the CCD, reads the coordinates of the
 middle image, takes the stars of TESS magnitude 13.5 to 16 from the TESS Input Catalog, and places each on the
@@ -559,3 +559,99 @@ another sector, then in the archives of other surveys.
   batch file in hexadecimal, the entries of its result, and the BLAKE3 hash of its result file. The three batches
   are noise with shifts that leave the image, an object on one path, and the largest values the format allows with
   one pixel of zero weight.
+
+## 29. Version 5: short brightenings
+
+Versions 1 to 3 look for stars that dim. Version 5 runs the same box search for the other sign, on the light curve
+files of version 2: a star that brightens for a few tens of minutes at a fixed period. That is what a compact
+companion does when its orbit is seen edge-on: a white dwarf, a neutron star or a black hole passes in front of the
+star once per orbit and bends the light of the star toward the observer. For a companion of mass `M` on an orbit of
+radius `a` and period `P` around a star of radius `R`, the star brightens by `8 G M a / (c^2 R^2)` for at most
+`P R / (pi a)`. On a star like the Sun, a white dwarf on an orbit of three days gives one part in ten thousand. On a
+red dwarf of 0.3 solar radius, ten solar masses on the same orbit give 3.6% for 22 minutes.
+
+The slots of an hour hide a pulse that short, and the cleaning of section 16 removes what rises. So version 5 has
+slots of ten minutes (section 30) and a grid of its own. The batch file is that of section 15 with the version 5.
+The result file is that of section 18 with the version 5, and a record holds up to 4,320 slots.
+
+The search is that of sections 5 and 6, with these constants in place of those of section 4. `GROUP`, `KEEP` and
+`MIN_IN` do not change.
+
+| Name | Value | Meaning |
+|---|---|---|
+| `UNIT` | 4096 | time units in one slot (ten minutes) |
+| `BIN` | 2048 | time units in one phase bin (five minutes) |
+| `WIDTHS` | 4, 6, 9, 12 | box widths in phase bins: 20, 30, 45 and 60 minutes |
+| `P_MIN` | 294,912 | shortest trial period (half a day) |
+| `P_MAX` | 5,013,504 | longest trial period (eight and a half days) |
+| `MAX_SLOTS` | 4320 | longest light curve (thirty days) |
+
+The trial periods follow the rule of section 4: `p[0] = P_MIN` and `p[k+1] = p[k] + floor(p[k] / 8192)`, as long as
+`p[k] <= P_MAX`. There are 23,319 of them. The last one is 5,013,120.
+
+A brightening is a negative slot (section 30), so the positive `d` of section 5 marks a box above the mean of the
+light curve. With `n <= 4320`, `|d| <= 254 * r * (n - r)`, which stays below `2^31`, so `d * d` stays below `2^63`.
+
+For a light curve of 27 days, about 3,700 slots, the search costs about `1.6 * 10^8` additions, three times the
+search of section 12. The download is that of version 2: one file of about 150 KB per item.
+
+## 30. From a file to slots of ten minutes
+
+Steps 1 to 4 of section 16 apply as they are, with the same statuses (section 17). Then:
+
+5. The trend: `w = 1 / median(t[i+1] - t[i])`, unusable when not finite or `9 * 10^15` or more, and
+   `n = max(3, floor(0.25 / median(t[i+1] - t[i])) | 1)`: a quarter of a day. The padding, `trend` and `flat` are
+   those of step 5 of section 16.
+6. The cleaning keeps a row when `flat[i] > median(flat) - 4 * scatter(flat)` and the row is in no edge of a gap,
+   with the gaps and edges of step 6 of section 16. Nothing that rises is removed.
+7. The slot of a kept row is `floor((t[i] - t[0]) * 144 + 0.5)`, the ten minutes its time is nearest to. With no
+   kept row, or a last slot of 4320 or more, the status is "unusable". `m[k]` is the median of `flat` over the kept
+   rows of slot `k`.
+8. `scale` is `scatter` of the `m[k]`, or `0.0001` when that is 0. Slot `k` is
+   `-clamp(round(m[k] / scale * 16), -127, 127)`, rounding halves to even, for each slot with rows, and -128 for the
+   slots between them. There are `last slot + 1` slots. The status is "searched".
+
+The sign changes in step 8, and nowhere else. An item with the flag 1 has its slots flipped as in section 16: the
+search then looks for what dims at this cadence, and the server counts those entries as what noise alone gives.
+
+The middle of slot `k` is `t[0] + k / 144` days. The middle of the first box of an entry with period `p`, start `a`
+and width `q` phase bins is `(a * BIN + q * BIN / 2 - UNIT / 2) / UNIT` slots after the middle of slot 0.
+
+## 31. Server side, checks and transport of version 5
+
+`GET /sky/v5/batch` answers 200 and a batch of version 5, or 204, and `POST /sky/v5/result` takes the result, with
+the query fields and the codes of section 10. A server without version 5 answers 404 and the miner goes on to
+version 2. The checks are those of section 19, with the grid of section 29: the records the server computed before
+the batch left, no entry on a light curve that was not searched, and a few entries checked one by one on the slots
+the result returns. When two results differ, the server reads every file of the batch itself.
+
+The server picks the stars (`science/sky-search/pulse_feed.py`). The brightening grows as `1 / R^2`, so only small
+stars can show it: among the light curves version 2 has searched in sectors 27 and later, imaged every 10 minutes,
+it keeps the Gaia DR3 sources with a parallax of 5 times its error or more, an absolute magnitude `M_G` of 7.5 or
+fainter, a color `BP - RP` of 1.5 or redder and `M_G <= 2.6 * (BP - RP) + 8.2`. These are the late K and M dwarfs.
+Their radius and mass come from a table of the dwarf sequence, good to about 15%.
+
+The strength of an entry is `sqrt(score / n) / 16`: the height of its box in scatters of the mean of the slots
+inside. For each agreed batch the server writes down the top entry of each light curve at a strength of 7 or more,
+and measures it again passage by passage on the slots the miners returned. A signal gets a closer look when its
+strength is 8 or more, three passages or more stand out, at least half of those observed, and none carries half of
+it, no dip of comparable strength repeats at the same period, and its height and duration are those of a lens of 0.8
+to 100 solar masses around that star.
+
+The closer look has three parts. A period that more than three other stars of the same camera CCD share is a mark of
+the instrument. The passages are measured in the images of the sky, on the pixels of the star: a brightening that
+is absent there comes from a neighbor, and the server names the known variable stars within 30 arcminutes at that
+period. Then the server looks up the files of the star in the other sectors and scans each one at the period the
+first sector allows, against the same scan started at 200 other phases.
+
+A signal that comes back in another sector is a candidate. A signal seen in one sector is not: three flares of a red
+dwarf that happen to be evenly spaced look the same in the light curve and in the images.
+
+- `science/sky-search/pulse.py` is the Python reference of sections 29 and 30; `python pulse.py --check` runs its
+  self-check without network, and `python pulse_feed.py --check` that of the server side.
+- `node/crates/neb-sky` has the same in Rust (`archive::PULSES`, on the grid `PULSE_GRID`). `neb-sky` and both
+  miners ask for version 5 whenever the sky search is on.
+- `vectors/sky-search-pulse.txt` starts with the line `neb-sky-search-pulse-vectors 1`. It holds four light curve
+  files that both references build from integers, with a pulse of 3% every 389 points: two searched, at cadences of
+  10 and 30 minutes, one not faint and one with too few points. Then a broken file, a missing one and the first file
+  again with its slots flipped. It gives the record of each item and the hash of the result file.

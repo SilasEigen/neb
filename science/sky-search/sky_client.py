@@ -1,6 +1,6 @@
 """A miner of the sky search, as small as it gets: asks the batch server for a batch, runs the search, posts the
-result (spec/sky-search.md). It asks for a batch of version 2 first (it then reads the files from the archive), and
-for a batch of version 1 when the server has none.
+result (spec/sky-search.md). It asks for a batch of version 5, then of version 2 (it then reads the files from the
+archive), and for a batch of version 1 when the server has none.
 
     python sky_client.py [--url http://127.0.0.1:8787] [--address NEB_ADDRESS] [--engine COMMAND] [--light] [--once]
 
@@ -19,6 +19,7 @@ import urllib.request
 
 import archive as A
 import images as I
+import pulse as P
 import sky_ref as S
 
 
@@ -35,7 +36,7 @@ def main():
     query = urllib.parse.urlencode({"software": a.software, "device": a.device, "address": a.address})
     while True:
         version, raw = 2, b""
-        for v in ((2,) if a.light else (3, 2)):  # version 3 unless --light, then 2: this miner reads the archive itself
+        for v in ((5, 2) if a.light else (3, 5, 2)):  # version 3 unless --light, then 5 and 2: this miner reads the archive itself
             try:
                 with urllib.request.urlopen("%s/sky/v%d/batch?%s" % (a.url, v, query), timeout=60) as r:
                     version, raw = v, (r.read() if r.status == 200 else b"")
@@ -61,13 +62,13 @@ def main():
                 subprocess.run(shlex.split(a.engine) + [batch, out], check=True)
                 result = open(out, "rb").read()
         else:
-            result = I.run_strip(raw) if version == 3 else A.run_list(raw) if version == 2 else S.run(raw)
+            result = I.run_strip(raw) if version == 3 else P.run_list(raw) if version == 5 else A.run_list(raw) if version == 2 else S.run(raw)
         try:
             with urllib.request.urlopen(urllib.request.Request("%s/sky/v%d/result?%s" % (a.url, version, query), result), timeout=60) as r:
                 answer = r.read().decode()
         except urllib.error.HTTPError as e:
             answer = "refused: " + e.read().decode()
-        count = len(I.read_strip(raw)[7]) if version == 3 else len(A.read_list(raw)) if version == 2 else len(S.read_batch(raw))
+        count = len(I.read_strip(raw)[7]) if version == 3 else len(A.read_list(raw, version)) if version in (2, 5) else len(S.read_batch(raw))
         print("batch %s (version %d): %d light curves in %.1f s, %s" % (S.blake3(raw).hex()[:12], version, count, time.time() - began, answer), flush=True)
 
 

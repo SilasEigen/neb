@@ -283,8 +283,8 @@ impl images::Source for Archive {
     }
 }
 
-/// One round: a batch asked, searched and posted. A batch of version 2 (a list of files the miner reads from the
-/// archive) is asked for first; a server without one, or without version 2, gets asked for a batch of version 1.
+/// One round: a batch asked, searched and posted. A batch of version 5, then one of version 2 (lists of files the
+/// miner reads from the archive) are asked for first; a server without them gets asked for a batch of version 1.
 /// `Ok(true)` when the server had a batch.
 ///
 /// # Errors
@@ -310,23 +310,21 @@ pub fn round(config: &Config, stats: &Stats) -> Result<bool, Error> {
             }
         }
     }
-    let (status, raw) = request(config, "GET", "/sky/v2/batch", &[])?;
-    let (route, result) = if status == 200 {
-        (
-            "/sky/v2/result",
-            match archive::run_list(&raw, config.threads, &download) {
-                Some(result) => result?,
-                None => return Err(Error::Reply),
-            },
-        )
-    } else {
-        let (status, raw) = request(config, "GET", "/sky/v1/batch", &[])?;
-        if status != 200 {
-            return Ok(false);
+    for (job, batch, result) in
+        [(&archive::PULSES, "/sky/v5/batch", "/sky/v5/result"), (&archive::DIPS, "/sky/v2/batch", "/sky/v2/result")]
+    {
+        let (status, raw) = request(config, "GET", batch, &[])?;
+        if status == 200 {
+            let found = job.run_list(&raw, config.threads, &download).ok_or(Error::Reply)??;
+            return post(config, stats, result, &found);
         }
-        ("/sky/v1/result", crate::run_threads(&raw, config.threads).map_err(|_| Error::Reply)?)
-    };
-    post(config, stats, route, &result)
+    }
+    let (status, raw) = request(config, "GET", "/sky/v1/batch", &[])?;
+    if status != 200 {
+        return Ok(false);
+    }
+    let result = crate::run_threads(&raw, config.threads).map_err(|_| Error::Reply)?;
+    post(config, stats, "/sky/v1/result", &result)
 }
 
 /// Posts a result and counts what the server said of it.
@@ -486,7 +484,8 @@ mod tests {
         assert_eq!(encode("neb miner/1.0 \u{b5}"), "neb%20miner%2F1.0%20%C2%B5");
     }
 
-    /// A server of three requests: no batch of version 2 (404), one batch of version 1, then keeps what is posted.
+    /// A server of four requests: no batch of version 5 or 2 (404), one batch of version 1, then keeps what is
+    /// posted.
     #[test]
     fn asks_searches_and_posts() {
         let mut batch = b"NEBS\x01\0\0\0\x02\0\0\0".to_vec();
@@ -499,7 +498,7 @@ mod tests {
         let served = batch.clone();
         let server = thread::spawn(move || {
             let mut posted = Vec::new();
-            for (i, stream) in listener.incoming().take(3).enumerate() {
+            for (i, stream) in listener.incoming().take(4).enumerate() {
                 let mut stream = stream.unwrap();
                 let mut seen = Vec::new();
                 let mut buf = [0u8; 4096];
@@ -527,10 +526,11 @@ mod tests {
                 }
                 let head = String::from_utf8_lossy(&seen[..end]).to_string();
                 assert!(head.contains("device=card%201"), "{head}");
-                assert_eq!(head.contains("/sky/v2/batch"), i == 0, "{head}");
+                assert_eq!(head.contains("/sky/v5/batch"), i == 0, "{head}");
+                assert_eq!(head.contains("/sky/v2/batch"), i == 1, "{head}");
                 let (code, body) = match i {
-                    0 => (404, Vec::new()),
-                    1 => (200, served.clone()),
+                    0 | 1 => (404, Vec::new()),
+                    2 => (200, served.clone()),
                     _ => (200, b"ok".to_vec()),
                 };
                 posted = seen.split_off(end);
@@ -561,7 +561,7 @@ mod tests {
         let served = batch.clone();
         let server = thread::spawn(move || {
             let mut routes = Vec::new();
-            for stream in listener.incoming().take(4) {
+            for stream in listener.incoming().take(5) {
                 let mut stream = stream.unwrap();
                 let mut seen = Vec::new();
                 let mut buf = [0u8; 4096];
@@ -590,7 +590,7 @@ mod tests {
                 let route = head.split(' ').nth(1).unwrap().split('?').next().unwrap().to_string();
                 let (code, body) = match route.as_str() {
                     "/sky/v3/batch" => (200, b"not a strip".to_vec()),
-                    "/sky/v2/batch" => (404, Vec::new()),
+                    "/sky/v5/batch" | "/sky/v2/batch" => (404, Vec::new()),
                     "/sky/v1/batch" => (200, served.clone()),
                     _ => (200, b"ok".to_vec()),
                 };
@@ -605,7 +605,10 @@ mod tests {
         let config = Config { url, threads: 2, images: true, ..Config::default() };
         let stats = Stats::default();
         assert!(round(&config, &stats).unwrap());
-        assert_eq!(server.join().unwrap(), ["/sky/v3/batch", "/sky/v2/batch", "/sky/v1/batch", "/sky/v1/result"]);
+        assert_eq!(
+            server.join().unwrap(),
+            ["/sky/v3/batch", "/sky/v5/batch", "/sky/v2/batch", "/sky/v1/batch", "/sky/v1/result"]
+        );
         assert!(stats.images_after.load(Ordering::Relaxed) > now());
         assert_eq!(stats.batches.load(Ordering::Relaxed), 1);
     }

@@ -29,20 +29,34 @@ NO_DATA = -128
 BATCH_MAGIC, RESULT_MAGIC, VERSION = b"NEBS", b"NEBR", 1
 
 
-def periods():
+def periods(p_min=P_MIN, p_max=P_MAX):
     """the trial periods in time units: each is the one before plus its 8192nd part, rounded down"""
-    out, p = [], P_MIN
-    while p <= P_MAX:
+    out, p = [], p_min
+    while p <= p_max:
         out.append(p)
         p += p >> 13
     return np.array(out, np.int64)
 
 
-PERIODS = periods()
+class Grid:
+    """what a search folds the slots with: the time units of a phase bin, the box widths in phase bins, the trial
+    periods, and the longest light curve, which keeps every product below 2^63"""
+
+    def __init__(self, bin, widths, p_min, p_max, max_slots):
+        self.bin, self.widths, self.p_min, self.p_max, self.max_slots = bin, widths, p_min, p_max, max_slots
+        self.periods = periods(p_min, p_max)
 
 
-def search(x):
+DIP_GRID = Grid(BIN, WIDTHS, P_MIN, P_MAX, MAX_SLOTS)  # hourly slots: versions 1 to 3
+# slots of ten minutes (version 5, pulse.py): phase bins of five minutes, boxes of 20, 30, 45 and 60 minutes, periods
+# of half a day to eight and a half days, 30 days of slots
+PULSE_GRID = Grid(UNIT // 2, (4, 6, 9, 12), 72 * UNIT, 1224 * UNIT, 4320)
+PERIODS = DIP_GRID.periods
+
+
+def search(x, g=DIP_GRID):
     """KEEP entries (score, period, start bin, width index) of one light curve, best first; zeros fill the end"""
+    PERIODS, BIN, WIDTHS = g.periods, g.bin, g.widths
     x = np.asarray(x, np.int64)
     slots = np.flatnonzero(x != NO_DATA)
     v, n, total = x[slots], slots.size, int(x[slots].sum())
@@ -111,8 +125,9 @@ def read_result(raw):
     return batch, [rows[i:i + KEEP] for i in range(0, len(rows), KEEP)]
 
 
-def slow_score(x, period, start, qi):
+def slow_score(x, period, start, qi, g=DIP_GRID):
     """the score of one box, written the plain way"""
+    BIN, WIDTHS = g.bin, g.widths
     m, n, total, s, r = (period + BIN - 1) // BIN, 0, 0, 0, 0
     for i, value in enumerate(x):
         if value == NO_DATA:
@@ -139,6 +154,18 @@ def check():
     worst = np.full(MAX_SLOTS, 127, np.int64)
     worst[::2] = -127
     assert int(search(worst)[0, 0]) == max(slow_score(worst, int(p), int(a), int(q)) for _, p, a, q in search(worst)[:1])
+    # the other grid: a box of 30 minutes every 2.31 days in slots of ten minutes, and the largest values it allows
+    g = PULSE_GRID
+    y = rng.integers(-40, 41, 3900).astype(np.int8)
+    y[rng.random(3900) < 0.1] = NO_DATA
+    period = 333 * UNIT + 777
+    y[((np.arange(3900) * UNIT + UNIT // 2 - 50 * UNIT) % period < 3 * UNIT) & (y != NO_DATA)] -= 60
+    out5 = search(y, g)
+    assert abs(int(out5[0, 1]) - period) < period // 500, out5[0]
+    assert all(slow_score(y, int(p), int(a), int(q), g) == s for s, p, a, q in out5), "fast and plain scores differ"
+    worst = np.full(g.max_slots, 127, np.int64)
+    worst[:g.max_slots // 2] = -127  # half the slots in the box would give the largest product there is
+    assert 254 * (g.max_slots // 2) ** 2 < 3037000499 and int(search(worst, g)[0, 0]) == slow_score(worst, *(int(k) for k in search(worst, g)[0, 1:]), g)
     raw = write_batch([x, x[:100]])
     batch, rows = read_result(run(raw))
     assert batch == blake3(raw) and len(rows) == 2 and rows[0][0] == tuple(int(k) for k in out[0])

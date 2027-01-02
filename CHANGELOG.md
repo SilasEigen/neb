@@ -6,6 +6,31 @@ the software version: a node checks them, not the software version.
 
 ## [Unreleased]
 
+## [1.2.1] - 2027-01-02
+
+Same protocol, network, genesis and dataset file as 1.2.0, and the nodes and miners of 1.2.0 and 1.2.1 work together.
+No consensus rule changes, and the node code is the same as in 1.2.0. Node and pool operators on 1.2.0: no action is
+needed. Miners who run the sky search should update `neb-sky` or their miner. The new batches need no flag.
+
+- Sky search, version 5: a search for short brightenings that repeat, in the TESS-Gaia light curve files of small
+  stars (`spec/sky-search.md`, sections 29 to 31). A compact companion that passes in front of its star bends the
+  light of the star toward us, and the star brightens for 10 to 40 minutes once per orbit. The miner reads each file
+  of a list into slots of ten minutes and runs the box search of version 1 for the other sign on a grid of its own:
+  boxes of 20 to 60 minutes and periods of 0.5 to 8.5 days. `neb-sky`, `neb-miner-cpu` and `neb-miner-gpu` ask for
+  these batches before those of version 2, and a server without them answers as before.
+  `science/sky-search/pulse.py` is the Python reference and `vectors/sky-search-pulse.txt` holds the vectors. It
+  changes nothing in the consensus rules.
+- Sky search server, version 5: `science/sky-search/pulse_feed.py` picks the late K and M dwarfs among the stars
+  version 2 has searched, from their color and parallax in the Gaia archive, and keeps the queue of lists filled. It
+  writes down the signals of an agreed list and looks for the strongest ones in the images of their sector, in the
+  VSX catalog and in the other sectors of the same star. A signal that comes back in another sector is a candidate.
+- Sky search server: agreed batches are sorted in a process of their own, and the services wait out an archive that
+  is away or a busy database. A miner alone keeps getting batches. The star catalogs are read from a second mirror
+  when the first gives no answer, and a catalog that gives no answer leaves a signal undecided.
+- `science/planet-check` holds a contract for GenLayer that measures a dip someone sends it and keeps the verdicts in
+  a registry, and `skills/planet-hunt` is a skill for AI agents that search a TESS light curve and send it a star.
+- `docs/whitepaper.md` describes the rules of blocks 30420 and 41940.
+
 ## [1.2.0] - 2026-12-11
 
 Network upgrade at block 41940 of the main network, around 2026-12-17 15:00 UTC. **Every node needs this release before block 41940: miner, pool, exchange and explorer nodes.** Same protocol version, network, genesis and dataset file as 1.1.1. Up to block 41939 the release accepts the same blocks as 1.1.1, so it can be installed at any time before, on the same data directory. Miners keep the miner they have. A pool updates its node, and needs no other change when it takes the target of a block from the job. Wallet-only users: no action is needed.

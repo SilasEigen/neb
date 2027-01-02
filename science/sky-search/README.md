@@ -7,7 +7,8 @@ reference of the job and everything the server side does. Nothing here touches t
 The stars are the ones [`science/tess-faint`](../tess-faint) searched by hand: fainter than T = 13.5, which the
 main TESS searches leave out. Miners run the box search. In version 1 the server prepares the light curves; in
 version 2 each miner downloads them from the public archive and prepares them itself, so the pace no longer depends
-on the server's network. The server checks the results and runs the tests that say which star dims.
+on the server's network. The server checks the results and runs the tests that say which star dims. Version 5 runs
+the same search for the other sign, short brightenings that repeat, on the small stars of that list.
 
 ## Files
 
@@ -27,6 +28,8 @@ on the server's network. The server checks the results and runs the tests that s
 | `moving_ref.py` | version 4: the reference of the search for moving objects in a stack of images, integers only |
 | `moving_batch.py` | version 4, server side: a cutout of the full-frame images cleaned once, cut into tiles and turned into integers |
 | `moving_feed.py` | version 4, server side: reads the images of a camera CCD from the archive, band after band, and keeps the queue of stacks filled |
+| `pulse.py` | version 5: the reference of the search for short brightenings, a light curve file read into slots of ten minutes |
+| `pulse_feed.py` | version 5, server side: picks the small stars, keeps the queue of lists filled, sorts the signals and looks for each one in the other sectors of its star |
 
 The Rust side is the crate `node/crates/neb-sky`: the same job, and the client that `neb-miner-cpu` and
 `neb-miner-gpu` start with `--sky`.
@@ -68,8 +71,8 @@ python sky_client.py --url http://SERVER:8787
 sets another number. When the server has no batch, it asks again every minute.
 
 `neb-sky` reads what it needs from the archive itself. It asks for a batch of version 3 first (a strip of one CCD
-over a whole sector, 0.5 to 1.5 GB to download), then version 2 (light curve files of about 150 KB each), then
-version 1. `--sky-light` leaves out version 3 for a small connection. `watch --ahead-images N` cuts strips of the newest sectors of full-frame images, the two newest left out because the archive is still filling them. Once an hour it retires a waiting strip whose images the archive no longer lists as the strip names them, and
+over a whole sector, 0.5 to 1.5 GB to download), then version 5 and version 2 (light curve files of about 150 KB
+each), then version 1. `--sky-light` leaves out version 3 for a small connection. `watch --ahead-images N` cuts strips of the newest sectors of full-frame images, the two newest left out because the archive is still filling them. Once an hour it retires a waiting strip whose images the archive no longer lists as the strip names them, and
 `--audit-every H` makes the server read one agreed strip again every H hours (24 by default) and measure 8 of its
 stars, to check the photometry of the miners. `python batch_server.py ingest sky.db --strip SECTOR CAMERA CCD FIRST_ROW --limit N` cuts
 one strip for a test.
@@ -133,9 +136,21 @@ of the light curve traffic. The pixel test stays on the server.
   archive, about 590 MB, and returned the same result file. The batch was agreed with no refusal. The eclipsing
   binary TIC 122061758, in that strip, came out detected at 2.7387 days with a MES of 43.3; the search of
   `science/tess-faint` found 2.7452 days on its TESS-Gaia light curve.
+- Version 5: the two references return the same records on the files of `vectors/sky-search-pulse.txt`. A test
+  server asked the Gaia archive about 32 stars of sector 53, kept all 32 as small dwarfs and cut two lists. `neb-sky`
+  and `sky_client.py` each downloaded the files from the archive and returned the same two result files, and the
+  server agreed both with no refusal. On a list of eight stars whose light curve shows a brightening that repeats,
+  all eight came out with a strength of 8.4 to 25. Four fell at the tests on the slots. The closer look found the
+  other four absent from the pixels of their star, and VSX names an eclipsing binary at a matching period near two
+  of them: V0418 Dra and NU Dra.
 
 ## Limits
 
+- Version 5 sees a pulse of a few percent on the brightest of the small stars and little else: the noise of a
+  ten-minute point is about 1% at T = 14 and 3% or more beyond T = 15.5, and a pulse shorter than 20 minutes is one
+  or two points. A neutron star or a white dwarf gives a pulse below that noise. A search of 17,288 small dwarfs of
+  sectors 52 and 53 with the float version of these tests left no signal that came back in another sector.
+- The radius and mass of a small dwarf come from a coarse table, good to about 15%, and so does the mass of a lens.
 - The search runs on processor threads in both miners. There is no kernel for cards yet.
 - In version 1 the server downloads every light curve it hands out: at 1 file per second, a sector of several
   million stars takes months. Version 2 lifts this for the miners that use it; the miners that only know version 1
@@ -156,6 +171,37 @@ of the light curve traffic. The pixel test stays on the server.
   the release of its images.
 - A signal on its star is a candidate. Noise alone gives repeating dips too, and the flipped light curves of each
   batch count them.
+
+## Short brightenings (version 5)
+
+`pulse.py` and `pulse_feed.py` search the same light curve files for the other sign: a star that brightens for 10 to
+40 minutes once per orbit, when a compact companion passes in front of it and bends its light toward us. The height
+grows as the star gets smaller, so the search keeps to the late K and M dwarfs, a few percent of the faint stars.
+Sections 29 to 31 of the specification define it.
+
+```
+python pulse_feed.py watch sky.db
+python pulse_feed.py found sky.db
+```
+
+`watch` runs next to `batch_server.py watch`, on the same database. It takes the stars version 2 has searched in
+sectors 27 and later, asks the Gaia archive of ESA for their color and parallax, 2,000 at a time or fewer, and cuts
+lists of `--size` small dwarfs while fewer than `--ahead` lists wait for miners. Miners need no option for these
+batches. When two miners agree on a list it writes down the signals of a strength of 7 or more, and every `--every`
+seconds it takes the strongest signal that passed the tests on the slots for a closer look: the cutout of the
+full-frame images of its sector (about 3 MB), the variable stars of VSX within 30 arcminutes, and the files of the same
+star in the other sectors, found by asking the archive for each camera CCD of each sector. `found` lists the signals
+with their verdict, and `--all` adds the ones that got no closer look.
+
+| verdict | what it means |
+|---|---|
+| `returns` | the signal stands above 200 other phases in another sector of the star: a candidate |
+| `does not return` | the other sectors of the star were scanned and show nothing |
+| `one sector` | the archive has no other searchable sector of the star |
+| `look-alike` | the brightening is absent from the pixels of the star: it comes from a neighbor |
+| `shared period` | more than three other stars of the same camera CCD have this period |
+
+`python pulse.py --check` and `python pulse_feed.py --check` are the self-checks, and need no network.
 
 ## Moving objects (version 4)
 

@@ -31,6 +31,7 @@ address: one person can pose as two, so the entries the server computed itself a
 
 Batches of version 4, stacks of images searched for moving objects, come from `moving_batch.py --ingest DB CUBE`.
 `serve` hands them out and checks their results, and `settle` runs a disputed one itself.
+Batches of version 5, lists of files searched for short brightenings, come from `pulse_feed.py watch DB`.
 """
 import argparse
 import hashlib
@@ -96,7 +97,8 @@ TEXT = 64  # longest value of a text field
 MOST_RESULTS = 4  # results kept for one batch
 MOST_REFUSALS = 5  # refusals in a day before a miner is turned away
 PER_MINUTE = 30  # requests of one network address
-MOST_BYTES = max(44 + I.MOST_STARS * (A.HEAD.size + 1024 + S.KEEP * 16), 44 + 40 * M.MAX_SPEEDS**2)  # longest result file read, of any version
+MOST_BYTES = max(44 + I.MOST_STARS * (A.HEAD.size + 1024 + S.KEEP * 16), 44 + 40 * M.MAX_SPEEDS**2,
+                 44 + A.MOST_ITEMS * (A.HEAD.size + S.PULSE_GRID.max_slots + S.KEEP * 16))  # longest result file read, of any version
 
 
 def db(path, create=False):
@@ -418,13 +420,14 @@ def watch(a):
     keep_on(con, step, forget)
 
 
-def check_list(con, batch, raw, body):
-    """why a result of version 2 is refused, or '' """
+def check_list(con, batch, raw, body, job=A.DIPS):
+    """why a result of version 2 is refused, or '' ; of version 5 with the job of pulse.py"""
+    g = job.grid
     try:
-        named, recs = A.read_result(body)
+        named, recs = A.read_result(body, job.version, A.MOST_ITEMS, g.max_slots)
     except (ValueError, S.struct.error):
         return "not a result file"
-    if named.hex() != batch or len(recs) != len(A.read_list(raw)):
+    if named.hex() != batch or len(recs) != len(A.read_list(raw, job.version)):
         return "not the result of this batch"
     for idx, known in con.execute("select idx, known from curve where batch = ? and known is not null", (batch,)):
         if recs[idx]["bytes"] != known:
@@ -435,7 +438,7 @@ def check_list(con, batch, raw, body):
     for _ in range(SPOT if searched else 0):
         r, k = random.choice(searched), random.randrange(S.KEEP)
         s, p, start, q = r["entries"][k]
-        if s and (q >= len(S.WIDTHS) or not S.P_MIN <= p <= S.P_MAX or S.slow_score(r["slots"], p, start, q) != s):
+        if s and (q >= len(g.widths) or not g.p_min <= p <= g.p_max or S.slow_score(r["slots"], p, start, q, g) != s):
             return "wrong score"
     return ""
 
@@ -492,6 +495,9 @@ def check(con, batch, raw, body):
         return check_moving(con, batch, raw, body)
     if raw[4:6] == bytes([A.LIST_VERSION, 0]):
         return check_list(con, batch, raw, body)
+    if raw[4:6] == bytes([5, 0]):
+        import pulse  # it reads science/tess-faint, which the process that serves does not need before
+        return check_list(con, batch, raw, body, pulse.JOB)
     if raw[4:6] == bytes([I.VERSION, 0]):
         return check_strip(con, batch, raw, body)
     count = S.struct.unpack_from("<I", raw, 8)[0]
@@ -549,8 +555,11 @@ def settle(a, con=None):
 
 
 def compute(raw, version):
-    """the right result of a batch: version 2 reads every file of the batch, version 3 every strip of its images,
+    """the right result of a batch: versions 2 and 5 read every file of the batch, version 3 every strip of its images,
     version 4 every pair of speeds of its stack"""
+    if version == 5:
+        import pulse
+        return pulse.run_list(raw)
     return A.run_list(raw) if version == 2 else I.run_strip(raw) if version == 3 else M.run(raw) if version == 4 else S.run(raw)
 
 
@@ -596,10 +605,7 @@ def counts(con):
             "to_sort": one("select count(*) from batch where state = 'agreed' and sifted = 0"),
             "light_curves": one("select count(*) from curve c where c.flipped = 0 and " + SEARCHED),
             "searched": one("select count(*) from curve c join batch b on b.hash = c.batch where b.state = 'agreed' and c.flipped = 0 and " + SEARCHED),
-            "open": {"v1": one("select count(*) from batch where state = 'open' and coalesce(version, 1) = 1"),
-                     "v2": one("select count(*) from batch where state = 'open' and version = 2"),
-                     "v3": one("select count(*) from batch where state = 'open' and version = 3"),
-                     "v4": one("select count(*) from batch where state = 'open' and version = 4")},
+            "open": {"v%d" % v: one("select count(*) from batch where state = 'open' and coalesce(version, 1) = %d" % v) for v in range(1, 6)},
             "results": one("select count(*) from result"), "miners": one("select count(distinct miner) from result where miner != 'server'"),
             "refused": one("select count(*) from refused")}
 
@@ -682,7 +688,7 @@ class Handler(BaseHTTPRequestHandler):
                     finally:
                         Handler.feeding.release()
                 return self.reply(200, Handler.feed[1], "application/json")
-            if route not in ("/sky/v1/batch", "/sky/v2/batch", "/sky/v3/batch", "/sky/v4/batch"):
+            if route not in ("/sky/v1/batch", "/sky/v2/batch", "/sky/v3/batch", "/sky/v4/batch", "/sky/v5/batch"):
                 return self.reply(404)
             version = int(route[6])
             _, miner, net = self.who()
@@ -703,7 +709,7 @@ class Handler(BaseHTTPRequestHandler):
                     Handler.stack.release()
 
     def do_POST(self):
-        if urlparse(self.path).path not in ("/sky/v1/result", "/sky/v2/result", "/sky/v3/result", "/sky/v4/result"):
+        if urlparse(self.path).path not in ("/sky/v1/result", "/sky/v2/result", "/sky/v3/result", "/sky/v4/result", "/sky/v5/result"):
             return self.reply(404)
         size = int(self.headers.get("content-length") or 0) if (self.headers.get("content-length") or "0").isdigit() else 0
         if not 44 <= size <= MOST_BYTES:
